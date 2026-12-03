@@ -94,6 +94,14 @@ class CallSummaryOut(BaseModel):
     channel: str
     language: str
     duration_seconds: float | None
+    transcription_status: str = "NOT_REQUIRED"
+    transcription_error: str | None = None
+    transcription_attempts: int = 0
+    transcription_model: str | None = None
+    transcription_latency_ms: float | None = None
+    real_time_factor: float | None = None
+    mean_transcription_confidence: float | None = None
+    low_quality_audio: bool = False
     metadata_json: dict[str, Any]
     created_at: datetime
     updated_at: datetime

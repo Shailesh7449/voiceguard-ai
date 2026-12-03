@@ -17,12 +17,15 @@ from app.database.session import create_db_engine, create_session_factory, init_
 from app.ingestion.storage import AudioStorage
 from app.intelligence.base import SafetyAuditor
 from app.intelligence.gemini_auditor import GeminiSafetyAuditor
+from app.speech.service import SpeechTranscriptionService
+from app.speech.transcriber import FasterWhisperTranscriber, SpeechTranscriber
 from app.workers.pool import AuditWorkerPool
 
 
 def create_app(
     custom_settings: Settings | None = None,
     custom_auditor: SafetyAuditor | None = None,
+    custom_transcriber: SpeechTranscriber | None = None,
 ) -> FastAPI:
     """Create and configure a FastAPI application instance."""
     settings = custom_settings or get_settings()
@@ -31,6 +34,19 @@ def create_app(
     engine = create_db_engine(settings.database_url)
     session_factory = create_session_factory(engine)
     audio_storage = AudioStorage(settings.audio_storage_dir)
+
+    transcriber: SpeechTranscriber = custom_transcriber or FasterWhisperTranscriber(
+        model_size=settings.whisper_model_size,
+        device=settings.whisper_device,
+        compute_type=settings.whisper_compute_type,
+        timeout_seconds=settings.whisper_timeout_seconds,
+        max_retries=settings.whisper_max_retries,
+        semaphore=asyncio.Semaphore(settings.max_concurrent_transcriptions),
+    )
+    speech_service = SpeechTranscriptionService(
+        session_factory=session_factory,
+        transcriber=transcriber,
+    )
 
     gemini_key = (
         settings.gemini_api_key.get_secret_value()
@@ -48,6 +64,7 @@ def create_app(
         session_factory=session_factory,
         auditor=auditor,
         model_version=settings.gemini_model,
+        speech_service=speech_service,
         audit_semaphore=asyncio.Semaphore(settings.max_concurrent_audits),
     )
     worker_pool = AuditWorkerPool(
@@ -76,6 +93,8 @@ def create_app(
     application.state.engine = engine
     application.state.session_factory = session_factory
     application.state.audio_storage = audio_storage
+    application.state.transcriber = transcriber
+    application.state.speech_service = speech_service
     application.state.auditor = auditor
     application.state.audit_service = audit_service
     application.state.worker_pool = worker_pool

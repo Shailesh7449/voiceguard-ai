@@ -9,8 +9,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.database.models import Call, TranscriptSegment
-from app.ingestion.storage import AudioStorage
-from app.ingestion.validators import parse_plain_transcript, validate_audio_upload
+from app.ingestion.storage import AsyncReadableUpload, AudioStorage
+from app.ingestion.validators import (
+    parse_plain_transcript,
+    validate_audio_header,
+    validate_audio_upload,
+)
 from app.schemas.calls import (
     CallCreateRequest,
     CallDetailOut,
@@ -36,6 +40,14 @@ def _to_summary(call: Call, segment_count: int, duplicate: bool = False) -> Call
         channel=call.channel,
         language=call.language,
         duration_seconds=call.duration_seconds,
+        transcription_status=call.transcription_status,
+        transcription_error=call.transcription_error,
+        transcription_attempts=call.transcription_attempts,
+        transcription_model=call.transcription_model,
+        transcription_latency_ms=call.transcription_latency_ms,
+        real_time_factor=call.real_time_factor,
+        mean_transcription_confidence=call.mean_transcription_confidence,
+        low_quality_audio=call.low_quality_audio,
         metadata_json=call.metadata_json,
         created_at=call.created_at,
         updated_at=call.updated_at,
@@ -59,6 +71,14 @@ def _to_detail(call: Call, duplicate: bool = False) -> CallDetailOut:
         channel=call.channel,
         language=call.language,
         duration_seconds=call.duration_seconds,
+        transcription_status=call.transcription_status,
+        transcription_error=call.transcription_error,
+        transcription_attempts=call.transcription_attempts,
+        transcription_model=call.transcription_model,
+        transcription_latency_ms=call.transcription_latency_ms,
+        real_time_factor=call.real_time_factor,
+        mean_transcription_confidence=call.mean_transcription_confidence,
+        low_quality_audio=call.low_quality_audio,
         metadata_json=call.metadata_json,
         created_at=call.created_at,
         updated_at=call.updated_at,
@@ -85,6 +105,46 @@ class CallIngestionService:
         )
         return self.db.execute(stmt).scalar_one_or_none()
 
+    async def ingest_call_stream(
+        self,
+        payload: CallCreateRequest,
+        audio_upload: AsyncReadableUpload | None = None,
+        audio_filename: str | None = None,
+        audio_content_type: str | None = None,
+    ) -> CallDetailOut:
+        """Stream-ingest an audio UploadFile (avoiding full-file RAM buffering) or transcript."""
+        if audio_upload is None:
+            return self.ingest_call(payload=payload)
+
+        if payload.idempotency_key:
+            existing = self._find_by_idempotency_key(payload.idempotency_key)
+            if existing is not None:
+                return _to_detail(existing, duplicate=True)
+
+        first_chunk = await audio_upload.read(64 * 1024)
+        ext = validate_audio_header(
+            filename=audio_filename,
+            content_type=audio_content_type,
+            header_bytes=first_chunk,
+        )
+        call_id = f"call_{uuid4().hex[:16]}"
+        audio_path, audio_sha256, audio_size = await self.storage.save_audio_stream(
+            call_id=call_id,
+            ext=ext,
+            upload=audio_upload,
+            first_chunk=first_chunk,
+            max_size_bytes=self.max_audio_size_bytes,
+        )
+        return self._persist_ingested_call(
+            call_id=call_id,
+            payload=payload,
+            audio_path=audio_path,
+            audio_filename=audio_filename,
+            audio_content_type=audio_content_type,
+            audio_size=audio_size,
+            audio_sha256=audio_sha256,
+        )
+
     def ingest_call(
         self,
         payload: CallCreateRequest,
@@ -99,14 +159,14 @@ class CallIngestionService:
                 detail="Provide an audio file, transcript_text, or structured segments.",
             )
 
-        idempotency_key = payload.idempotency_key or f"auto-{uuid4()}"
-        existing = self._find_by_idempotency_key(idempotency_key)
-        if existing is not None:
-            logger.info(
-                "Duplicate call ingestion prevented via idempotency_key",
-                extra={"call_id": existing.id, "status": existing.status},
-            )
-            return _to_detail(existing, duplicate=True)
+        if payload.idempotency_key:
+            existing = self._find_by_idempotency_key(payload.idempotency_key)
+            if existing is not None:
+                logger.info(
+                    "Duplicate call ingestion prevented via idempotency_key",
+                    extra={"call_id": existing.id, "status": existing.status},
+                )
+                return _to_detail(existing, duplicate=True)
 
         call_id = f"call_{uuid4().hex[:16]}"
         audio_path: str | None = None
@@ -123,6 +183,32 @@ class CallIngestionService:
             audio_path, audio_sha256 = self.storage.save_audio(call_id, ext, audio_bytes)
             audio_size = len(audio_bytes)
 
+        return self._persist_ingested_call(
+            call_id=call_id,
+            payload=payload,
+            audio_path=audio_path,
+            audio_filename=audio_filename if audio_bytes is not None else None,
+            audio_content_type=audio_content_type if audio_bytes is not None else None,
+            audio_size=audio_size,
+            audio_sha256=audio_sha256,
+        )
+
+    def _persist_ingested_call(
+        self,
+        call_id: str,
+        payload: CallCreateRequest,
+        audio_path: str | None,
+        audio_filename: str | None,
+        audio_content_type: str | None,
+        audio_size: int | None,
+        audio_sha256: str | None,
+    ) -> CallDetailOut:
+        idempotency_key = payload.idempotency_key or f"auto-{uuid4()}"
+        existing = self._find_by_idempotency_key(idempotency_key)
+        if existing is not None:
+            return _to_detail(existing, duplicate=True)
+
+        has_audio = audio_path is not None
         segments_data: list[dict] = []
         if payload.segments:
             for idx, seg in enumerate(payload.segments):
@@ -143,18 +229,21 @@ class CallIngestionService:
                 )
         elif payload.transcript_text:
             segments_data = parse_plain_transcript(payload.transcript_text)
-            if not segments_data and audio_bytes is None:
+            if not segments_data and not has_audio:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Submitted transcript_text contains no non-empty lines.",
                 )
 
-        if audio_bytes is not None and segments_data:
+        if has_audio and segments_data:
             source_type = "hybrid"
-        elif audio_bytes is not None:
+            transcription_status = "NOT_REQUIRED"
+        elif has_audio:
             source_type = "audio"
+            transcription_status = "PENDING"
         else:
             source_type = "transcript"
+            transcription_status = "NOT_REQUIRED"
 
         call = Call(
             id=call_id,
@@ -163,8 +252,8 @@ class CallIngestionService:
             source_type=source_type,
             status="INGESTED",
             audio_path=audio_path,
-            audio_filename=audio_filename if audio_bytes is not None else None,
-            audio_content_type=audio_content_type if audio_bytes is not None else None,
+            audio_filename=audio_filename,
+            audio_content_type=audio_content_type,
             audio_size_bytes=audio_size,
             audio_sha256=audio_sha256,
             agent_id=payload.agent_id,
@@ -172,6 +261,7 @@ class CallIngestionService:
             channel=payload.channel,
             language=payload.language,
             duration_seconds=payload.duration_seconds,
+            transcription_status=transcription_status,
             metadata_json=payload.metadata,
         )
         for seg_dict in segments_data:

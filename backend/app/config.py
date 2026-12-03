@@ -39,8 +39,11 @@ class Settings(BaseSettings):
     gemini_max_retries: int = Field(default=2, ge=0)
 
     whisper_model_size: str = "base"
-    whisper_device: str = "cpu"
+    whisper_device: str = "auto"
     whisper_compute_type: str = "int8"
+    whisper_timeout_seconds: float = Field(default=300.0, gt=0)
+    whisper_max_retries: int = Field(default=2, ge=0)
+    max_concurrent_transcriptions: int = Field(default=2, ge=1)
 
     max_concurrent_audits: int = Field(default=4, ge=1)
     max_concurrent_model_calls: int = Field(default=2, ge=1)

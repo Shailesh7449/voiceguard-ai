@@ -23,6 +23,7 @@ from app.intelligence.base import SafetyAuditor
 from app.risk.calculator import calculate_risk
 from app.rules.invariants import evaluate_invariants
 from app.schemas.audit import AuditRunDetailOut
+from app.speech.service import SpeechTranscriptionService
 
 logger = logging.getLogger(__name__)
 
@@ -67,12 +68,14 @@ class AuditService:
         session_factory: sessionmaker[Session],
         auditor: SafetyAuditor,
         model_version: str,
+        speech_service: SpeechTranscriptionService | None = None,
         audit_semaphore: asyncio.Semaphore | None = None,
-        processing_timeout_seconds: float = 60.0,
+        processing_timeout_seconds: float = 120.0,
     ) -> None:
         self.session_factory = session_factory
         self.auditor = auditor
         self.model_version = model_version
+        self.speech_service = speech_service
         self.audit_semaphore = audit_semaphore or asyncio.Semaphore(4)
         self.processing_timeout_seconds = processing_timeout_seconds
 
@@ -248,6 +251,36 @@ class AuditService:
                 .options(selectinload(Call.segments))
                 .where(Call.id == run.call_id)
             ).scalar_one()
+            needs_transcription = bool(
+                call.audio_path
+                and not call.segments
+                and call.transcription_status in ("PENDING", "FAILED", "NOT_REQUIRED")
+            )
+            call_id = call.id
+
+        if needs_transcription and self.speech_service is not None:
+            await self.speech_service.transcribe_call(call_id)
+
+        with self.session_factory() as db:
+            run = db.get(AuditRun, audit_run_id)
+            if run is None:
+                raise ValueError(f"AuditRun '{audit_run_id}' disappeared.")
+            call = db.execute(
+                select(Call)
+                .options(selectinload(Call.segments))
+                .where(Call.id == run.call_id)
+            ).scalar_one()
+
+            if call.transcription_status == "FAILED":
+                run.status = "FAILED"
+                run.error_message = f"Audio transcription failed: {call.transcription_error or 'unknown error'}"
+                run.completed_at = _utc_now()
+                call.status = "FAILED"
+                db.commit()
+                failed = self._load_audit_run(db, run.id)
+                assert failed is not None
+                return to_audit_detail(failed)
+
             active_policies = db.execute(
                 select(Policy).where(Policy.is_active.is_(True))
             ).scalars().all()

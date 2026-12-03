@@ -23,18 +23,18 @@ router = APIRouter(prefix="/api/v1/calls", tags=["calls"])
 async def _parse_call_submission(
     request: Request,
     idempotency_key_header: str | None,
-) -> tuple[CallCreateRequest, bytes | None, str | None, str | None]:
+) -> tuple[CallCreateRequest, Any | None, str | None, str | None]:
     content_type = (request.headers.get("content-type") or "").lower()
 
     if "multipart/form-data" in content_type:
         form = await request.form()
-        audio_bytes: bytes | None = None
+        audio_upload: Any | None = None
         audio_filename: str | None = None
         audio_content_type: str | None = None
 
         file_field = form.get("file") or form.get("audio")
         if file_field is not None and hasattr(file_field, "read"):
-            audio_bytes = await file_field.read()
+            audio_upload = file_field
             audio_filename = getattr(file_field, "filename", None)
             audio_content_type = getattr(file_field, "content_type", None)
 
@@ -116,7 +116,7 @@ async def _parse_call_submission(
                 detail=exc.errors(),
             ) from exc
 
-        return dto, audio_bytes, audio_filename, audio_content_type
+        return dto, audio_upload, audio_filename, audio_content_type
 
     # Default JSON submission
     try:
@@ -160,12 +160,12 @@ async def create_call(
     service: CallIngestionService = Depends(get_ingestion_service),
 ):
     """Ingest a call via JSON or multipart audio upload with idempotency protection."""
-    dto, audio_bytes, audio_filename, audio_content_type = await _parse_call_submission(
+    dto, audio_upload, audio_filename, audio_content_type = await _parse_call_submission(
         request, idempotency_key
     )
-    result = service.ingest_call(
+    result = await service.ingest_call_stream(
         payload=dto,
-        audio_bytes=audio_bytes,
+        audio_upload=audio_upload,
         audio_filename=audio_filename,
         audio_content_type=audio_content_type,
     )
@@ -213,3 +213,19 @@ def get_call(
 ) -> CallDetailOut:
     """Fetch a single call by ID."""
     return service.get_call(call_id)
+
+
+@router.post(
+    "/{call_id}/transcribe",
+    response_model=CallDetailOut,
+    summary="Transcribe an uploaded audio call using Faster-Whisper",
+)
+async def transcribe_call_audio(
+    call_id: str,
+    request: Request,
+    force: bool = Query(default=False),
+    _principal: Principal = Depends(require_roles(Role.ADMIN, Role.AUDITOR, Role.INGEST)),
+) -> CallDetailOut:
+    """Run or retry speech-to-text transcription on an ingested audio call."""
+    speech_service = request.app.state.speech_service
+    return await speech_service.transcribe_call(call_id=call_id, force=force)

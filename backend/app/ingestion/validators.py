@@ -30,13 +30,12 @@ def is_valid_mp3_header(data: bytes) -> bool:
     return data[0] == 0xFF and (data[1] & 0xE0) == 0xE0
 
 
-def validate_audio_upload(
+def validate_audio_header(
     filename: str | None,
     content_type: str | None,
-    payload: bytes,
-    max_size_bytes: int,
+    header_bytes: bytes,
 ) -> str:
-    """Validate audio extension, content type, size, and magic bytes. Returns normalized extension."""
+    """Validate audio extension, content type, and initial magic bytes without full buffering."""
     if not filename:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -56,30 +55,40 @@ def validate_audio_upload(
             detail=f"Unsupported Content-Type '{content_type}'.",
         )
 
-    if len(payload) == 0:
+    if len(header_bytes) == 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Uploaded audio file is empty.",
         )
 
-    if len(payload) > max_size_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"Audio file exceeds maximum allowed size of {max_size_bytes} bytes.",
-        )
-
-    if ext == ".wav" and not is_valid_wav_header(payload):
+    if ext == ".wav" and not is_valid_wav_header(header_bytes):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid WAV file header (expected RIFF/WAVE).",
         )
 
-    if ext == ".mp3" and not is_valid_mp3_header(payload):
+    if ext == ".mp3" and not is_valid_mp3_header(header_bytes):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid MP3 file header (expected ID3 tag or MPEG frame sync).",
         )
 
+    return ext
+
+
+def validate_audio_upload(
+    filename: str | None,
+    content_type: str | None,
+    payload: bytes,
+    max_size_bytes: int,
+) -> str:
+    """Validate audio extension, content type, size, and magic bytes. Returns normalized extension."""
+    ext = validate_audio_header(filename, content_type, payload)
+    if len(payload) > max_size_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"Audio file exceeds maximum allowed size of {max_size_bytes} bytes.",
+        )
     return ext
 
 
