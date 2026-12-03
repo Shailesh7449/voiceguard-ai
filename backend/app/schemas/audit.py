@@ -166,6 +166,12 @@ class PolicyCreateRequest(BaseModel):
     rules_json: dict[str, Any] = Field(default_factory=dict)
 
 
+class PolicyUpdateRequest(BaseModel):
+    """Update active state of a policy version."""
+
+    is_active: bool
+
+
 class PolicyListResponse(BaseModel):
     """List of compliance policies."""
 
@@ -181,6 +187,39 @@ class WorkerHealthOut(BaseModel):
     queue_backlog: int
     processed_count: int
     failed_count: int
+
+
+class CallVolumePoint(BaseModel):
+    """Time-bucketed call ingestion and audit volume."""
+
+    bucket: str
+    calls: int
+    audited: int
+
+
+class ViolationTrendPoint(BaseModel):
+    """Aggregated violation count by category and severity."""
+
+    category: str
+    total: int
+    critical: int
+    high: int
+    medium: int
+    low: int
+
+
+class TranscriptionSummaryOut(BaseModel):
+    """Aggregated speech-to-text processing telemetry."""
+
+    pending: int
+    processing: int
+    completed: int
+    empty_audio: int
+    failed: int
+    not_required: int
+    avg_latency_ms: float
+    avg_real_time_factor: float
+    whisper_model: str
 
 
 class OverviewMetricsOut(BaseModel):
@@ -200,6 +239,12 @@ class OverviewMetricsOut(BaseModel):
     avg_risk_score: float
     risk_distribution: dict[str, int]
     avg_audit_latency_ms: float
+    p50_audit_latency_ms: float = 0.0
+    p95_audit_latency_ms: float = 0.0
     error_rate: float
     gemini_configured: bool
+    gemini_model: str = ""
     worker_health: WorkerHealthOut
+    call_volume_series: list[CallVolumePoint] = Field(default_factory=list)
+    violation_trends: list[ViolationTrendPoint] = Field(default_factory=list)
+    transcription_summary: TranscriptionSummaryOut | None = None

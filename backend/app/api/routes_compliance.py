@@ -12,13 +12,17 @@ from app.config import Settings
 from app.core.security import Principal, Role, require_roles
 from app.database.models import AuditRun, Call, EscalationRecord, Policy, Violation
 from app.schemas.audit import (
+    CallVolumePoint,
     EscalationListResponse,
     EscalationRecordOut,
     OverviewMetricsOut,
     PolicyCreateRequest,
     PolicyListResponse,
     PolicyOut,
+    PolicyUpdateRequest,
+    TranscriptionSummaryOut,
     ViolationListResponse,
+    ViolationTrendPoint,
 )
 
 router = APIRouter(prefix="/api/v1", tags=["compliance"])
@@ -187,6 +191,26 @@ def create_policy(
     return pol
 
 
+@router.patch(
+    "/policies/{policy_id}",
+    response_model=PolicyOut,
+    summary="Activate or deactivate a compliance policy version",
+)
+def update_policy_status(
+    policy_id: int,
+    payload: PolicyUpdateRequest,
+    _principal: Principal = Depends(require_roles(Role.ADMIN)),
+    db: Session = Depends(get_db),
+) -> Policy:
+    pol = db.get(Policy, policy_id)
+    if pol is None:
+        raise HTTPException(status_code=404, detail="Policy not found.")
+    pol.is_active = payload.is_active
+    db.commit()
+    db.refresh(pol)
+    return pol
+
+
 @router.get("/metrics/overview", response_model=OverviewMetricsOut, summary="Dashboard and health metrics")
 def get_overview_metrics(
     request: Request,
@@ -254,6 +278,86 @@ def get_overview_metrics(
     avg_risk_score = round(sum(risk_scores) / len(risk_scores), 2) if risk_scores else 0.0
     avg_latency_ms = round(sum(latencies_ms) / len(latencies_ms), 2) if latencies_ms else 0.0
 
+    sorted_lat = sorted(latencies_ms)
+    if sorted_lat:
+        p50_idx = int(0.50 * (len(sorted_lat) - 1))
+        p95_idx = int(0.95 * (len(sorted_lat) - 1))
+        p50_latency_ms = round(sorted_lat[p50_idx], 2)
+        p95_latency_ms = round(sorted_lat[p95_idx], 2)
+    else:
+        p50_latency_ms = 0.0
+        p95_latency_ms = 0.0
+
+    # Call volume time buckets (hourly UTC)
+    all_calls_rows = db.execute(
+        select(Call.created_at, Call.status).order_by(Call.created_at.asc())
+    ).all()
+    volume_map: dict[str, dict[str, int]] = {}
+    for created_at, call_status in all_calls_rows:
+        bucket = created_at.strftime("%Y-%m-%d %H:00") if created_at else "unknown"
+        entry = volume_map.setdefault(bucket, {"calls": 0, "audited": 0})
+        entry["calls"] += 1
+        if call_status in ("AUDITED", "REQUIRES_REVIEW"):
+            entry["audited"] += 1
+    call_volume_series = [
+        CallVolumePoint(bucket=b, calls=v["calls"], audited=v["audited"])
+        for b, v in volume_map.items()
+    ]
+
+    # Violation breakdown by category & severity
+    viol_rows = db.execute(select(Violation.category, Violation.severity)).all()
+    trend_map: dict[str, dict[str, int]] = {}
+    for cat, sev in viol_rows:
+        entry = trend_map.setdefault(
+            cat, {"total": 0, "critical": 0, "high": 0, "medium": 0, "low": 0}
+        )
+        entry["total"] += 1
+        sev_key = sev.lower()
+        if sev_key in entry:
+            entry[sev_key] += 1
+    violation_trends = [
+        ViolationTrendPoint(category=cat, **counts)
+        for cat, counts in sorted(trend_map.items(), key=lambda kv: kv[1]["total"], reverse=True)
+    ]
+
+    # Transcription summary
+    trans_rows = db.execute(
+        select(
+            Call.transcription_status,
+            Call.transcription_latency_ms,
+            Call.real_time_factor,
+        )
+    ).all()
+    t_counts = {
+        "PENDING": 0,
+        "PROCESSING": 0,
+        "COMPLETED": 0,
+        "EMPTY_AUDIO": 0,
+        "FAILED": 0,
+        "NOT_REQUIRED": 0,
+    }
+    t_lats: list[float] = []
+    t_rtfs: list[float] = []
+    for t_status, t_lat, t_rtf in trans_rows:
+        if t_status in t_counts:
+            t_counts[t_status] += 1
+        if t_lat is not None and t_lat > 0:
+            t_lats.append(float(t_lat))
+        if t_rtf is not None and t_rtf > 0:
+            t_rtfs.append(float(t_rtf))
+
+    transcription_summary = TranscriptionSummaryOut(
+        pending=t_counts["PENDING"],
+        processing=t_counts["PROCESSING"],
+        completed=t_counts["COMPLETED"],
+        empty_audio=t_counts["EMPTY_AUDIO"],
+        failed=t_counts["FAILED"],
+        not_required=t_counts["NOT_REQUIRED"],
+        avg_latency_ms=round(sum(t_lats) / len(t_lats), 2) if t_lats else 0.0,
+        avg_real_time_factor=round(sum(t_rtfs) / len(t_rtfs), 4) if t_rtfs else 0.0,
+        whisper_model=f"faster-whisper:{settings.whisper_model_size}:{settings.whisper_device}:{settings.whisper_compute_type}",
+    )
+
     gemini_configured = bool(
         settings.gemini_api_key and settings.gemini_api_key.get_secret_value().strip()
     )
@@ -274,7 +378,13 @@ def get_overview_metrics(
         avg_risk_score=avg_risk_score,
         risk_distribution=risk_dist,
         avg_audit_latency_ms=avg_latency_ms,
+        p50_audit_latency_ms=p50_latency_ms,
+        p95_audit_latency_ms=p95_latency_ms,
         error_rate=error_rate,
         gemini_configured=gemini_configured,
+        gemini_model=settings.gemini_model,
         worker_health=worker_health,
+        call_volume_series=call_volume_series,
+        violation_trends=violation_trends,
+        transcription_summary=transcription_summary,
     )

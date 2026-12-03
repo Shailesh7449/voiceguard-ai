@@ -1,14 +1,17 @@
 """Call ingestion and retrieval API routes."""
 
 import json
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import ValidationError
 
-from app.api.deps import get_ingestion_service
+from app.api.deps import get_db, get_ingestion_service
 from app.core.security import Principal, Role, require_roles
+from app.database.models import Call
+from sqlalchemy.orm import Session
 from app.ingestion.service import CallIngestionService
 from app.schemas.calls import (
     CallCreateRequest,
@@ -213,6 +216,34 @@ def get_call(
 ) -> CallDetailOut:
     """Fetch a single call by ID."""
     return service.get_call(call_id)
+
+
+@router.get(
+    "/{call_id}/audio",
+    summary="Stream the stored audio recording for an ingested call",
+)
+def get_call_audio(
+    call_id: str,
+    _principal: Principal = Depends(
+        require_roles(Role.ADMIN, Role.AUDITOR, Role.INGEST, Role.VIEWER)
+    ),
+    db: Session = Depends(get_db),
+):
+    """Return the stored WAV/MP3 audio file for browser playback."""
+    call = db.get(Call, call_id)
+    if call is None:
+        raise HTTPException(status_code=404, detail=f"Call '{call_id}' not found.")
+    if not call.audio_path:
+        raise HTTPException(status_code=404, detail=f"Call '{call_id}' has no stored audio.")
+    audio_file = Path(call.audio_path)
+    if not audio_file.exists():
+        raise HTTPException(status_code=404, detail="Audio file missing from storage.")
+    media_type = call.audio_content_type or ("audio/mpeg" if audio_file.suffix.lower() == ".mp3" else "audio/wav")
+    return FileResponse(
+        path=str(audio_file),
+        media_type=media_type,
+        filename=call.audio_filename or audio_file.name,
+    )
 
 
 @router.post(
