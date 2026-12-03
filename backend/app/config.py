@@ -1,0 +1,50 @@
+"""Application configuration loaded safely from environment variables."""
+
+from functools import lru_cache
+from pathlib import Path
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Typed application settings for VoiceGuard AI."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    app_name: str = "VoiceGuard AI"
+    app_env: str = "development"
+    app_version: str = "0.1.0"
+    log_level: str = "INFO"
+
+    database_url: str = "sqlite:///./data/voiceguard.db"
+    audio_storage_dir: Path = Path("./data/audio")
+    max_audio_file_size_bytes: int = Field(default=26_214_400, ge=1024)
+
+    api_auth_enabled: bool = True
+    api_key_admin: str = "vg-dev-admin-key-change-me"
+    api_key_auditor: str = "vg-dev-auditor-key-change-me"
+    api_key_ingest: str = "vg-dev-ingest-key-change-me"
+    api_key_viewer: str = "vg-dev-viewer-key-change-me"
+
+    gemini_api_key: SecretStr | None = None
+    gemini_model: str = "gemini-2.5-flash"
+    gemini_timeout_seconds: float = Field(default=30.0, gt=0)
+    gemini_max_retries: int = Field(default=2, ge=0)
+
+    whisper_model_size: str = "base"
+    whisper_device: str = "cpu"
+    whisper_compute_type: str = "int8"
+
+    max_concurrent_audits: int = Field(default=4, ge=1)
+    max_concurrent_model_calls: int = Field(default=2, ge=1)
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached settings instance."""
+    return Settings()

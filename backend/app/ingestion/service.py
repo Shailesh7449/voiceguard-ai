@@ -1,0 +1,251 @@
+"""Business logic for idempotent call ingestion and query operations."""
+
+import logging
+from uuid import uuid4
+
+from fastapi import HTTPException, status
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, selectinload
+
+from app.database.models import Call, TranscriptSegment
+from app.ingestion.storage import AudioStorage
+from app.ingestion.validators import parse_plain_transcript, validate_audio_upload
+from app.schemas.calls import (
+    CallCreateRequest,
+    CallDetailOut,
+    CallListResponse,
+    CallSummaryOut,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def _to_summary(call: Call, segment_count: int, duplicate: bool = False) -> CallSummaryOut:
+    return CallSummaryOut(
+        id=call.id,
+        external_call_id=call.external_call_id,
+        idempotency_key=call.idempotency_key,
+        source_type=call.source_type,
+        status=call.status,
+        audio_filename=call.audio_filename,
+        audio_content_type=call.audio_content_type,
+        audio_size_bytes=call.audio_size_bytes,
+        agent_id=call.agent_id,
+        customer_ref=call.customer_ref,
+        channel=call.channel,
+        language=call.language,
+        duration_seconds=call.duration_seconds,
+        metadata_json=call.metadata_json,
+        created_at=call.created_at,
+        updated_at=call.updated_at,
+        segment_count=segment_count,
+        duplicate=duplicate,
+    )
+
+
+def _to_detail(call: Call, duplicate: bool = False) -> CallDetailOut:
+    return CallDetailOut(
+        id=call.id,
+        external_call_id=call.external_call_id,
+        idempotency_key=call.idempotency_key,
+        source_type=call.source_type,
+        status=call.status,
+        audio_filename=call.audio_filename,
+        audio_content_type=call.audio_content_type,
+        audio_size_bytes=call.audio_size_bytes,
+        agent_id=call.agent_id,
+        customer_ref=call.customer_ref,
+        channel=call.channel,
+        language=call.language,
+        duration_seconds=call.duration_seconds,
+        metadata_json=call.metadata_json,
+        created_at=call.created_at,
+        updated_at=call.updated_at,
+        segment_count=len(call.segments),
+        duplicate=duplicate,
+        segments=call.segments,
+        audit_runs=call.audit_runs,
+    )
+
+
+class CallIngestionService:
+    """Handles validated, idempotent ingestion of audio recordings and transcripts."""
+
+    def __init__(self, db: Session, storage: AudioStorage, max_audio_size_bytes: int) -> None:
+        self.db = db
+        self.storage = storage
+        self.max_audio_size_bytes = max_audio_size_bytes
+
+    def _find_by_idempotency_key(self, key: str) -> Call | None:
+        stmt = (
+            select(Call)
+            .options(selectinload(Call.segments), selectinload(Call.audit_runs))
+            .where(Call.idempotency_key == key)
+        )
+        return self.db.execute(stmt).scalar_one_or_none()
+
+    def ingest_call(
+        self,
+        payload: CallCreateRequest,
+        audio_bytes: bytes | None = None,
+        audio_filename: str | None = None,
+        audio_content_type: str | None = None,
+    ) -> CallDetailOut:
+        """Ingest audio, transcript, or both idempotently."""
+        if audio_bytes is None and not payload.transcript_text and not payload.segments:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Provide an audio file, transcript_text, or structured segments.",
+            )
+
+        idempotency_key = payload.idempotency_key or f"auto-{uuid4()}"
+        existing = self._find_by_idempotency_key(idempotency_key)
+        if existing is not None:
+            logger.info(
+                "Duplicate call ingestion prevented via idempotency_key",
+                extra={"call_id": existing.id, "status": existing.status},
+            )
+            return _to_detail(existing, duplicate=True)
+
+        call_id = f"call_{uuid4().hex[:16]}"
+        audio_path: str | None = None
+        audio_sha256: str | None = None
+        audio_size: int | None = None
+
+        if audio_bytes is not None:
+            ext = validate_audio_upload(
+                filename=audio_filename,
+                content_type=audio_content_type,
+                payload=audio_bytes,
+                max_size_bytes=self.max_audio_size_bytes,
+            )
+            audio_path, audio_sha256 = self.storage.save_audio(call_id, ext, audio_bytes)
+            audio_size = len(audio_bytes)
+
+        segments_data: list[dict] = []
+        if payload.segments:
+            for idx, seg in enumerate(payload.segments):
+                if seg.start_time is not None and seg.end_time is not None and seg.end_time < seg.start_time:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail=f"Segment {idx} has end_time < start_time.",
+                    )
+                segments_data.append(
+                    {
+                        "segment_index": idx,
+                        "speaker": seg.speaker,
+                        "text": seg.text,
+                        "start_time": seg.start_time,
+                        "end_time": seg.end_time,
+                        "confidence": seg.confidence,
+                    }
+                )
+        elif payload.transcript_text:
+            segments_data = parse_plain_transcript(payload.transcript_text)
+            if not segments_data and audio_bytes is None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Submitted transcript_text contains no non-empty lines.",
+                )
+
+        if audio_bytes is not None and segments_data:
+            source_type = "hybrid"
+        elif audio_bytes is not None:
+            source_type = "audio"
+        else:
+            source_type = "transcript"
+
+        call = Call(
+            id=call_id,
+            external_call_id=payload.external_call_id,
+            idempotency_key=idempotency_key,
+            source_type=source_type,
+            status="INGESTED",
+            audio_path=audio_path,
+            audio_filename=audio_filename if audio_bytes is not None else None,
+            audio_content_type=audio_content_type if audio_bytes is not None else None,
+            audio_size_bytes=audio_size,
+            audio_sha256=audio_sha256,
+            agent_id=payload.agent_id,
+            customer_ref=payload.customer_ref,
+            channel=payload.channel,
+            language=payload.language,
+            duration_seconds=payload.duration_seconds,
+            metadata_json=payload.metadata,
+        )
+        for seg_dict in segments_data:
+            call.segments.append(TranscriptSegment(**seg_dict))
+
+        self.db.add(call)
+        try:
+            self.db.commit()
+        except IntegrityError:
+            self.db.rollback()
+            concurrent_existing = self._find_by_idempotency_key(idempotency_key)
+            if concurrent_existing is not None:
+                return _to_detail(concurrent_existing, duplicate=True)
+            raise
+
+        refreshed = self._find_by_idempotency_key(idempotency_key)
+        assert refreshed is not None
+        logger.info(
+            "Call ingested successfully",
+            extra={"call_id": refreshed.id, "status": refreshed.status},
+        )
+        return _to_detail(refreshed, duplicate=False)
+
+    def get_call(self, call_id: str) -> CallDetailOut:
+        """Retrieve a call with transcript segments and audit runs."""
+        stmt = (
+            select(Call)
+            .options(selectinload(Call.segments), selectinload(Call.audit_runs))
+            .where(Call.id == call_id)
+        )
+        call = self.db.execute(stmt).scalar_one_or_none()
+        if call is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Call '{call_id}' not found.",
+            )
+        return _to_detail(call)
+
+    def list_calls(
+        self,
+        limit: int = 50,
+        offset: int = 0,
+        status_filter: str | None = None,
+        agent_id: str | None = None,
+        source_type: str | None = None,
+    ) -> CallListResponse:
+        """List calls with optional filters and pagination."""
+        filters = []
+        if status_filter:
+            filters.append(Call.status == status_filter)
+        if agent_id:
+            filters.append(Call.agent_id == agent_id)
+        if source_type:
+            filters.append(Call.source_type == source_type)
+
+        total_stmt = select(func.count(Call.id)).where(*filters)
+        total = int(self.db.execute(total_stmt).scalar_one())
+
+        seg_counts_subq = (
+            select(
+                TranscriptSegment.call_id,
+                func.count(TranscriptSegment.id).label("seg_count"),
+            )
+            .group_by(TranscriptSegment.call_id)
+            .subquery()
+        )
+        rows_stmt = (
+            select(Call, func.coalesce(seg_counts_subq.c.seg_count, 0))
+            .outerjoin(seg_counts_subq, Call.id == seg_counts_subq.c.call_id)
+            .where(*filters)
+            .order_by(Call.created_at.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        rows = self.db.execute(rows_stmt).all()
+        items = [_to_summary(call, int(seg_count)) for call, seg_count in rows]
+        return CallListResponse(items=items, total=total, limit=limit, offset=offset)

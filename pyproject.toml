@@ -1,0 +1,27 @@
+[project]
+name = "voiceguard-ai"
+version = "0.1.0"
+description = "VoiceGuard AI — Explainable AI Voice Agent Safety & Invariant Verification Platform"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115.6,<0.116.0",
+    "uvicorn[standard]>=0.34.0,<0.35.0",
+    "pydantic>=2.10.4,<2.11.0",
+    "pydantic-settings>=2.7.1,<2.8.0",
+    "sqlalchemy>=2.0.36,<2.1.0",
+    "python-multipart>=0.0.20,<0.1.0",
+    "python-dotenv>=1.0.1,<1.1.0",
+    "httpx>=0.28.1,<0.29.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.4,<9.0.0",
+    "pytest-asyncio>=0.25.2,<0.26.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["backend"]
+testpaths = ["tests"]
+asyncio_mode = "auto"
