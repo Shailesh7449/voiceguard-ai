@@ -38,7 +38,7 @@ flowchart LR
 
 1. Copy `.env.example` to `.env` and set your local secrets (never commit `.env`):
    - `GEMINI_API_KEY`: Google Gemini API key (if unset, deterministic checks remain operational and AI status reports `UNAVAILABLE`)
-   - `GEMINI_MODEL`: Default `gemini-2.5-flash`
+   - `GEMINI_MODEL`: Default `gemini-3.5-flash-lite`
    - `DATABASE_URL`: `sqlite:///./data/voiceguard.db` (dev) or `postgresql+psycopg://...` (PostgreSQL)
    - `API_AUTH_ENABLED`: `true` (enforces `X-API-Key` / Bearer RBAC across `admin`, `auditor`, `ingest`, `viewer`)
    - `API_KEY_ADMIN`, `API_KEY_AUDITOR`, `API_KEY_INGEST`, `API_KEY_VIEWER`: Role API keys

@@ -56,6 +56,7 @@ def test_audio_stream_policy_toggle_and_enriched_overview_metrics(tmp_path: Path
         # Enriched metrics endpoint returns real call volume, violation trends, and transcription telemetry
         metrics = client.get("/api/v1/metrics/overview", headers=headers).json()
         assert metrics["total_calls"] == 1
+        assert metrics["gemini_model"] == settings.gemini_model
         assert len(metrics["call_volume_series"]) == 1
         assert len(metrics["violation_trends"]) >= 1
         assert metrics["transcription_summary"]["completed"] == 1

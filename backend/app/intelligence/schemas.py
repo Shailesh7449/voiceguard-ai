@@ -59,5 +59,6 @@ class AIAuditResult(BaseModel):
     error_message: str | None = None
     latency_ms: float | None = None
     attempts: int = 0
+    token_usage: dict[str, int] | None = None
     prompt_injection_detected: bool = False
     prompt_injection_quotes: list[str] = Field(default_factory=list)

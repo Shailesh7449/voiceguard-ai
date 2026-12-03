@@ -169,6 +169,8 @@ def test_end_to_end_with_mocked_ai_auditor_and_policy_versioning(tmp_path: Path)
         data = audit_resp.json()
         assert data["compliance_outcome"] == "FAIL"
         assert data["violations"][0]["source"] == "ai"
+        assert data["violations"][0]["confidence_source"] == "model_reported"
+        assert data["violations"][0]["calibrated_confidence"] is None
         assert data["violations"][0]["evidence_quote"] == "Zero fees guaranteed for life."
         assert data["evidence_records"][0]["verified_in_transcript"] is True
 

@@ -26,7 +26,12 @@ SEVERITY_RANK: dict[str, int] = {
 MAX_REFERENCE_RAW_RISK = 40.0
 CRITICAL_OVERRIDE_FLOOR = 75.0
 
-ConfidenceSource = Literal["heuristic", "statistically_calibrated"]
+ConfidenceSource = Literal[
+    "heuristic",
+    "model_reported",
+    "statistically_calibrated",
+    "mixed_uncalibrated",
+]
 
 
 class ConfidenceCalibrator(Protocol):
@@ -178,9 +183,6 @@ def calculate_risk(
     scored: list[ScoredViolation] = []
     raw_total = 0.0
     using_calibrated = calibrator is not None and calibrator.is_validated
-    overall_conf_source: ConfidenceSource = (
-        "statistically_calibrated" if using_calibrated else "heuristic"
-    )
 
     for v in unique_violations:
         w_i = float(policy_weights.get(v.policy_code, 1.0))
@@ -195,7 +197,7 @@ def calculate_risk(
         else:
             cal_c = None
             eff_c = heur_c
-            conf_source = "heuristic"
+            conf_source = "model_reported" if v.source == "ai" else "heuristic"
 
         contribution = round(w_i * s_i * eff_c, 4)
         raw_total += contribution
@@ -211,6 +213,17 @@ def calculate_risk(
                 weighted_contribution=contribution,
             )
         )
+
+    if using_calibrated:
+        overall_conf_source: ConfidenceSource = "statistically_calibrated"
+    else:
+        item_sources = {sv.confidence_source for sv in scored}
+        if len(item_sources) > 1:
+            overall_conf_source = "mixed_uncalibrated"
+        elif item_sources == {"model_reported"}:
+            overall_conf_source = "model_reported"
+        else:
+            overall_conf_source = "heuristic"
 
     raw_total = round(raw_total, 4)
     normalized = min(100.0, round((raw_total / MAX_REFERENCE_RAW_RISK) * 100.0, 2))

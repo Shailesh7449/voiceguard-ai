@@ -34,7 +34,7 @@ class Settings(BaseSettings):
     api_key_viewer: str = "vg-dev-viewer-key-change-me"
 
     gemini_api_key: SecretStr | None = None
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     gemini_timeout_seconds: float = Field(default=30.0, gt=0)
     gemini_max_retries: int = Field(default=2, ge=0)
 

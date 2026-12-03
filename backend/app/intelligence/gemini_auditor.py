@@ -67,7 +67,7 @@ class GeminiSafetyAuditor:
             http_options=types.HttpOptions(timeout=timeout_ms),
         )
 
-    def _invoke_sync(self, prompt: str) -> str:
+    def _invoke_sync(self, prompt: str) -> tuple[str, dict[str, int] | None]:
         client = self._create_client()
         config = types.GenerateContentConfig(
             system_instruction=SYSTEM_INSTRUCTION,
@@ -83,7 +83,19 @@ class GeminiSafetyAuditor:
         raw_text = getattr(response, "text", None)
         if not raw_text:
             raise ValueError("Gemini returned an empty response body.")
-        return raw_text
+        usage = getattr(response, "usage_metadata", None)
+        token_usage = None
+        if usage is not None:
+            token_usage = {
+                k: int(v)
+                for k, v in {
+                    "prompt_tokens": getattr(usage, "prompt_token_count", None),
+                    "candidates_tokens": getattr(usage, "candidates_token_count", None),
+                    "total_tokens": getattr(usage, "total_token_count", None),
+                }.items()
+                if isinstance(v, int)
+            } or None
+        return raw_text, token_usage
 
     async def analyze_call(
         self,
@@ -121,7 +133,7 @@ class GeminiSafetyAuditor:
             attempts = attempt + 1
             try:
                 async with self.model_semaphore:
-                    raw_text = await asyncio.wait_for(
+                    raw_text, token_usage = await asyncio.wait_for(
                         asyncio.to_thread(self._invoke_sync, prompt),
                         timeout=self.timeout_seconds,
                     )
@@ -133,6 +145,7 @@ class GeminiSafetyAuditor:
                     payload=payload,
                     latency_ms=latency_ms,
                     attempts=attempts,
+                    token_usage=token_usage,
                     prompt_injection_detected=injection_detected,
                     prompt_injection_quotes=injection_quotes,
                 )

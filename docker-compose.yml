@@ -32,7 +32,7 @@ services:
       API_KEY_INGEST: ${API_KEY_INGEST:-vg-dev-ingest-key-change-me}
       API_KEY_VIEWER: ${API_KEY_VIEWER:-vg-dev-viewer-key-change-me}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
       WHISPER_MODEL_SIZE: ${WHISPER_MODEL_SIZE:-base}
       WHISPER_DEVICE: ${WHISPER_DEVICE:-cpu}
       WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-int8}

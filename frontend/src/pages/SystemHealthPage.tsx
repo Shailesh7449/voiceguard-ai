@@ -106,7 +106,7 @@ export function SystemHealthPage({
             <div className="flex justify-between">
               <span className="text-slate-500">Model Version</span>
               <span className="font-mono text-slate-200">
-                {metrics?.gemini_model || "gemini-2.5-flash"}
+                {metrics?.gemini_model || "gemini-3.5-flash-lite"}
               </span>
             </div>
           </div>

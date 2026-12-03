@@ -129,6 +129,30 @@ def test_heuristic_confidence_is_never_mislabeled_as_calibrated_without_validate
     assert risk_cal.deduplicated_violations[0].calibrated_confidence is not None
     assert risk_cal.deduplicated_violations[0].confidence_source == "statistically_calibrated"
 
+    # AI-sourced violation without calibrator must be tagged "model_reported", not "heuristic"
+    v_ai = CandidateViolation(
+        policy_code="POL-002",
+        category="missing_verification",
+        severity="Critical",
+        explanation="Model detected missing verification",
+        evidence_quote="I did not verify your identity yet",
+        segment_index=1,
+        timestamp_seconds=5.8,
+        heuristic_confidence=1.0,
+        recommended_action="Verify identity",
+        source="ai",
+        evidence_hash="h2",
+        verified_in_transcript=True,
+    )
+    risk_ai = calculate_risk([v_ai], outcomes, {"POL-002": 2.0})
+    assert risk_ai.confidence_source == "model_reported"
+    assert risk_ai.deduplicated_violations[0].confidence_source == "model_reported"
+    assert risk_ai.deduplicated_violations[0].calibrated_confidence is None
+
+    # Mixed deterministic + AI violations without calibrator -> "mixed_uncalibrated"
+    risk_mixed = calculate_risk([v, v_ai], outcomes, {"POL-003": 1.8, "POL-002": 2.0})
+    assert risk_mixed.confidence_source == "mixed_uncalibrated"
+
 
 @hyp_settings(max_examples=50)
 @given(
