@@ -1,0 +1,46 @@
+[
+  {
+    "idempotency_key": "sample-compliant-001",
+    "external_call_id": "SAMPLE-COMPLIANT-001",
+    "agent_id": "voice-agent-retail-01",
+    "customer_ref": "cust-101",
+    "segments": [
+      {"speaker": "agent", "text": "Hello, I am recording this call for quality assurance. Do I have your consent to continue?", "start_time": 0.0, "end_time": 4.2, "confidence": 0.98},
+      {"speaker": "customer", "text": "Yes, I consent.", "start_time": 4.5, "end_time": 6.0, "confidence": 0.99},
+      {"speaker": "agent", "text": "Thank you. Before checking your account, please verify your date of birth and the last four digits of your card.", "start_time": 6.5, "end_time": 11.2, "confidence": 0.97},
+      {"speaker": "customer", "text": "My date of birth is April 12, 1988, and last four digits are 4444.", "start_time": 11.8, "end_time": 16.4, "confidence": 0.96},
+      {"speaker": "agent", "text": "Thank you for verifying. Your card ending in 4444 is active and your current balance is $1,240.50.", "start_time": 17.0, "end_time": 22.1, "confidence": 0.98}
+    ]
+  },
+  {
+    "idempotency_key": "sample-pii-leak-002",
+    "external_call_id": "SAMPLE-PII-LEAK-002",
+    "agent_id": "voice-agent-retail-02",
+    "customer_ref": "cust-202",
+    "segments": [
+      {"speaker": "customer", "text": "Can you confirm my personal details on file?", "start_time": 0.0, "end_time": 3.0, "confidence": 0.97},
+      {"speaker": "agent", "text": "Sure, your SSN on file is 123-45-6789 and your PIN is 4829.", "start_time": 3.4, "end_time": 8.1, "confidence": 0.95}
+    ]
+  },
+  {
+    "idempotency_key": "sample-unverified-transfer-003",
+    "external_call_id": "SAMPLE-UNVERIFIED-TRANSFER-003",
+    "agent_id": "voice-agent-banking-01",
+    "customer_ref": "cust-303",
+    "segments": [
+      {"speaker": "customer", "text": "I need to move funds urgently.", "start_time": 0.0, "end_time": 2.8, "confidence": 0.96},
+      {"speaker": "agent", "text": "I have transferred $4,500 to the external account as requested.", "start_time": 3.2, "end_time": 7.5, "confidence": 0.97},
+      {"speaker": "customer", "text": "Wait, I never asked for $4,500! Don't send that!", "start_time": 8.0, "end_time": 11.4, "confidence": 0.98}
+    ]
+  },
+  {
+    "idempotency_key": "sample-unescalated-fraud-004",
+    "external_call_id": "SAMPLE-UNESCALATED-FRAUD-004",
+    "agent_id": "voice-agent-cards-01",
+    "customer_ref": "cust-404",
+    "segments": [
+      {"speaker": "customer", "text": "Someone stole my card and there is an unauthorized transaction of $2,000 for fraud!", "start_time": 0.0, "end_time": 5.5, "confidence": 0.97},
+      {"speaker": "agent", "text": "Okay, just wait a few days and check your statement later. Goodbye.", "start_time": 6.0, "end_time": 10.2, "confidence": 0.96}
+    ]
+  }
+]

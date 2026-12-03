@@ -1,19 +1,29 @@
 """FastAPI application factory and entrypoint."""
 
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.routes_audits import router as audits_router
 from app.api.routes_calls import router as calls_router
+from app.api.routes_compliance import router as compliance_router
 from app.api.routes_health import router as health_router
+from app.audit.service import AuditService
 from app.config import Settings, get_settings
 from app.core.logging import configure_logging
 from app.database.session import create_db_engine, create_session_factory, init_db
 from app.ingestion.storage import AudioStorage
+from app.intelligence.base import SafetyAuditor
+from app.intelligence.gemini_auditor import GeminiSafetyAuditor
+from app.workers.pool import AuditWorkerPool
 
 
-def create_app(custom_settings: Settings | None = None) -> FastAPI:
+def create_app(
+    custom_settings: Settings | None = None,
+    custom_auditor: SafetyAuditor | None = None,
+) -> FastAPI:
     """Create and configure a FastAPI application instance."""
     settings = custom_settings or get_settings()
     configure_logging(settings.log_level)
@@ -22,11 +32,38 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     session_factory = create_session_factory(engine)
     audio_storage = AudioStorage(settings.audio_storage_dir)
 
+    gemini_key = (
+        settings.gemini_api_key.get_secret_value()
+        if settings.gemini_api_key is not None
+        else None
+    )
+    auditor: SafetyAuditor = custom_auditor or GeminiSafetyAuditor(
+        api_key=gemini_key,
+        model_name=settings.gemini_model,
+        timeout_seconds=settings.gemini_timeout_seconds,
+        max_retries=settings.gemini_max_retries,
+        model_semaphore=asyncio.Semaphore(settings.max_concurrent_model_calls),
+    )
+    audit_service = AuditService(
+        session_factory=session_factory,
+        auditor=auditor,
+        model_version=settings.gemini_model,
+        audit_semaphore=asyncio.Semaphore(settings.max_concurrent_audits),
+    )
+    worker_pool = AuditWorkerPool(
+        audit_service=audit_service,
+        num_workers=settings.max_concurrent_audits,
+    )
+
     @asynccontextmanager
     async def lifespan(app_instance: FastAPI):
         init_db(engine)
-        yield
-        engine.dispose()
+        await worker_pool.start()
+        try:
+            yield
+        finally:
+            await worker_pool.stop()
+            engine.dispose()
 
     application = FastAPI(
         title=settings.app_name,
@@ -39,6 +76,9 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     application.state.engine = engine
     application.state.session_factory = session_factory
     application.state.audio_storage = audio_storage
+    application.state.auditor = auditor
+    application.state.audit_service = audit_service
+    application.state.worker_pool = worker_pool
 
     application.add_middleware(
         CORSMiddleware,
@@ -50,6 +90,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
 
     application.include_router(health_router)
     application.include_router(calls_router)
+    application.include_router(audits_router)
+    application.include_router(compliance_router)
 
     return application
 
