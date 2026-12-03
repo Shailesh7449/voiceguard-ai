@@ -171,6 +171,40 @@ class AuditService:
             assert created is not None
             return to_audit_detail(created, duplicate=False), True
 
+    def recover_interrupted_runs(self) -> list[str]:
+        """Reset interrupted PROCESSING runs/transcriptions back to PENDING and return pending run IDs."""
+        with self.session_factory() as db:
+            interrupted_runs = db.execute(
+                select(AuditRun).where(AuditRun.status == "PROCESSING")
+            ).scalars().all()
+            for run in interrupted_runs:
+                run.status = "PENDING"
+                run.worker_id = None
+                run.error_message = "Recovered after worker interruption."
+
+            interrupted_calls = db.execute(
+                select(Call).where(Call.transcription_status == "PROCESSING")
+            ).scalars().all()
+            for call in interrupted_calls:
+                call.transcription_status = "PENDING"
+
+            db.commit()
+            pending_ids = [
+                r.id
+                for r in db.execute(
+                    select(AuditRun).where(AuditRun.status == "PENDING").order_by(AuditRun.created_at.asc())
+                )
+                .scalars()
+                .all()
+            ]
+            if interrupted_runs or interrupted_calls:
+                logger.warning(
+                    "Recovered %s interrupted audit run(s) and %s transcription(s)",
+                    len(interrupted_runs),
+                    len(interrupted_calls),
+                )
+            return pending_ids
+
     def _claim_run(self, audit_run_id: str, worker_id: str) -> bool:
         """Atomically claim a PENDING or FAILED run so only one worker executes it."""
         with self.session_factory() as db:

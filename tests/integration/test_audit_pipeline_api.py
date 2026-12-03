@@ -288,3 +288,59 @@ def test_sample_calls_dataset_valid_and_auditable(
         if sample["external_call_id"] == "SAMPLE-COMPLIANT-001":
             assert len(report["evidence_records"]) >= 2
             assert report["compliance_outcome"] == "REQUIRES_REVIEW"
+
+
+def test_worker_recovery_resets_and_completes_interrupted_runs(tmp_path: Path) -> None:
+    import time
+
+    db_url = f"sqlite:///{(tmp_path / 'recovery.db').as_posix()}"
+    s = Settings(
+        app_env="testing",
+        database_url=db_url,
+        audio_storage_dir=tmp_path / "audio",
+        api_key_admin="admin-rec-key",
+    )
+    engine = create_db_engine(db_url)
+    init_db(engine)
+    session_factory = create_session_factory(engine)
+
+    from app.database.models import Call, TranscriptSegment
+
+    with session_factory() as db:
+        call = Call(
+            id="call_interrupted_1",
+            idempotency_key="rec-call-1",
+            source_type="transcript",
+            status="PROCESSING",
+        )
+        call.segments.append(
+            TranscriptSegment(segment_index=0, speaker="agent", text="Hello, how can I help?")
+        )
+        run = AuditRun(
+            id="audit_interrupted_1",
+            call_id="call_interrupted_1",
+            idempotency_key="rec-audit-1",
+            status="PROCESSING",
+            worker_id="crashed-worker-9",
+            policy_version="1.0.0",
+            model_version="gemini-2.5-flash-test",
+            attempt_count=1,
+        )
+        db.add(call)
+        db.add(run)
+        db.commit()
+    engine.dispose()
+
+    app = create_app(custom_settings=s, custom_auditor=_FakeCompliantAuditor())
+    headers = {"X-API-Key": "admin-rec-key"}
+    with TestClient(app) as client:
+        final_status = None
+        for _ in range(40):
+            r = client.get("/api/v1/audits/audit_interrupted_1", headers=headers)
+            final_status = r.json()["status"]
+            if final_status == "COMPLETED":
+                assert r.json()["compliance_outcome"] == "PASS"
+                assert r.json()["attempt_count"] == 2
+                break
+            time.sleep(0.05)
+        assert final_status == "COMPLETED"

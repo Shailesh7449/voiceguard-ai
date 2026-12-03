@@ -23,10 +23,13 @@ class AuditWorkerPool:
         self._running = False
 
     async def start(self) -> None:
-        """Start background worker tasks."""
+        """Recover interrupted runs and start background worker tasks."""
         if self._running:
             return
         self._running = True
+        pending_ids = self.audit_service.recover_interrupted_runs()
+        for run_id in pending_ids:
+            await self.queue.put(run_id)
         self._tasks = [
             asyncio.create_task(self._worker_loop(f"worker-{i + 1}"))
             for i in range(self.num_workers)

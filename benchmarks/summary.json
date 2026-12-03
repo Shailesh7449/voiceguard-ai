@@ -1,0 +1,65 @@
+{
+  "locust_available_locally": false,
+  "locust_block_reason": "ImportError: DLL load failed while importing _parser: An Application Control policy has blocked this file.",
+  "measured_environment": {
+    "os": "win32",
+    "cpu_count": 16,
+    "database": "SQLite WAL (local single-node)",
+    "uvicorn_workers": 1,
+    "max_concurrent_audits": 4,
+    "ai_mode": "Deterministic invariants active; GEMINI_API_KEY unset (excludes external Gemini API RTT)"
+  },
+  "theoretical_design_targets": {
+    "daily_calls": 100000,
+    "avg_arrival_rps": 1.16,
+    "burst_10x_rps": 11.6
+  },
+  "scenarios": [
+    {
+      "scenario": "Normal Workload (~100k calls/day baseline)",
+      "driver": "httpx.AsyncClient (Locust-equivalent fallback)",
+      "users": 2,
+      "run_time_seconds": 15,
+      "requests": 152,
+      "failures": 0,
+      "error_rate_pct": 0.0,
+      "rps": 10.06,
+      "p50_ms": 15.18,
+      "p95_ms": 29.34,
+      "p99_ms": 39.79,
+      "avg_ms": 18.66,
+      "max_ms": 201.1,
+      "peak_active_workers": 0,
+      "max_workers": 4,
+      "peak_worker_utilization_pct": 0.0,
+      "peak_queue_backlog": 0,
+      "worker_processed_async": 16,
+      "worker_failed_async": 0,
+      "db_total_calls": 61,
+      "db_completed_audits": 61
+    },
+    {
+      "scenario": "10x Burst Workload",
+      "driver": "httpx.AsyncClient (Locust-equivalent fallback)",
+      "users": 16,
+      "run_time_seconds": 15,
+      "requests": 1436,
+      "failures": 0,
+      "error_rate_pct": 0.0,
+      "rps": 93.55,
+      "p50_ms": 107.34,
+      "p95_ms": 187.32,
+      "p99_ms": 348.98,
+      "avg_ms": 127.81,
+      "max_ms": 2819.54,
+      "peak_active_workers": 1,
+      "max_workers": 4,
+      "peak_worker_utilization_pct": 25.0,
+      "peak_queue_backlog": 1,
+      "worker_processed_async": 161,
+      "worker_failed_async": 0,
+      "db_total_calls": 635,
+      "db_completed_audits": 635
+    }
+  ]
+}

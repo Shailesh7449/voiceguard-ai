@@ -1,0 +1,68 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-voiceguard}
+      POSTGRES_USER: ${POSTGRES_USER:-voiceguard}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-voiceguard_dev_password}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-voiceguard} -d ${POSTGRES_DB:-voiceguard}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql+psycopg://voiceguard:voiceguard_dev_password@postgres:5432/voiceguard}
+      AUDIO_STORAGE_DIR: /app/data/audio
+      API_AUTH_ENABLED: ${API_AUTH_ENABLED:-true}
+      API_KEY_ADMIN: ${API_KEY_ADMIN:-vg-dev-admin-key-change-me}
+      API_KEY_AUDITOR: ${API_KEY_AUDITOR:-vg-dev-auditor-key-change-me}
+      API_KEY_INGEST: ${API_KEY_INGEST:-vg-dev-ingest-key-change-me}
+      API_KEY_VIEWER: ${API_KEY_VIEWER:-vg-dev-viewer-key-change-me}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      WHISPER_MODEL_SIZE: ${WHISPER_MODEL_SIZE:-base}
+      WHISPER_DEVICE: ${WHISPER_DEVICE:-cpu}
+      WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-int8}
+      MAX_CONCURRENT_AUDITS: ${MAX_CONCURRENT_AUDITS:-4}
+      MAX_CONCURRENT_MODEL_CALLS: ${MAX_CONCURRENT_MODEL_CALLS:-2}
+    volumes:
+      - audio_data:/app/data/audio
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/v1/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "5173:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  audio_data:

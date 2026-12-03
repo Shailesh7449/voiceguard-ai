@@ -1,6 +1,7 @@
 """Business logic for idempotent call ingestion and query operations."""
 
 import logging
+from pathlib import Path
 from uuid import uuid4
 
 from fastapi import HTTPException, status
@@ -245,6 +246,7 @@ class CallIngestionService:
             source_type = "transcript"
             transcription_status = "NOT_REQUIRED"
 
+        safe_filename = Path(audio_filename).name if audio_filename else None
         call = Call(
             id=call_id,
             external_call_id=payload.external_call_id,
@@ -252,7 +254,7 @@ class CallIngestionService:
             source_type=source_type,
             status="INGESTED",
             audio_path=audio_path,
-            audio_filename=audio_filename,
+            audio_filename=safe_filename,
             audio_content_type=audio_content_type,
             audio_size_bytes=audio_size,
             audio_sha256=audio_sha256,

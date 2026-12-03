@@ -47,6 +47,7 @@ class Settings(BaseSettings):
 
     max_concurrent_audits: int = Field(default=4, ge=1)
     max_concurrent_model_calls: int = Field(default=2, ge=1)
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000"
 
 
 @lru_cache(maxsize=1)

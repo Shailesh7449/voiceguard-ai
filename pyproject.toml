@@ -17,6 +17,8 @@ dependencies = [
     "hypothesis>=6.170.27",
     "faster-whisper>=1.2.1",
     "av>=11,<16.0",
+    "locust>=2.48.0",
+    "psycopg[binary]>=3.2,<3.3",
 ]
 
 [dependency-groups]

@@ -1,0 +1,7 @@
+Name,Request Count,Failure Count,Average Response Time,50%,95%,99%,Max Response Time,Requests/s
+GET /api/v1/metrics/overview,15,0,11.01,10.92,12.68,13.85,13.85,0.99
+GET /api/v1/violations,15,0,10.92,6.84,17.49,29.51,29.51,0.99
+POST /api/v1/calls,61,0,17.32,13.14,26.09,26.79,201.1,4.04
+POST /api/v1/calls/{id}/audit (async),16,0,23.32,26.62,29.61,29.92,29.92,1.06
+POST /api/v1/calls/{id}/audit (sync),45,0,23.94,25.7,30.39,39.92,39.92,2.98
+Aggregated,152,0,18.66,15.18,29.34,39.79,201.1,10.06
