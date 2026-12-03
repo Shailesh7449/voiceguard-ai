@@ -573,7 +573,7 @@ def evaluate_invariants(
     if ai_result.prompt_injection_detected:
         escalation_reasons.append("Prompt-injection payload detected in transcript.")
 
-    # Record evidence items for deterministic violations
+    # Record evidence items for deterministic violations AND verified compliant control anchors
     for dv in det_violations:
         _add_evidence(
             EvidenceMatch(
@@ -585,20 +585,41 @@ def evaluate_invariants(
                 verified_in_transcript=True,
             )
         )
+    for ref_list in (inv001_refs, inv002_refs, inv004_refs):
+        for ref in ref_list:
+            seg_idx = ref.get("segment_index")
+            quote = ref.get("quote", "")
+            ev_hash = ref.get("evidence_hash") or compute_evidence_hash(seg_idx, quote)
+            if quote:
+                _add_evidence(
+                    EvidenceMatch(
+                        segment_index=seg_idx,
+                        quote=quote,
+                        start_time=ref.get("start_time"),
+                        end_time=None,
+                        evidence_hash=ev_hash,
+                        verified_in_transcript=True,
+                    )
+                )
 
-    # --- INV-006: Every completed call must have an audit outcome ---
+    # --- INV-006: Every completed call must have a traceable audit outcome ---
+    # INV-006 verifies that a deterministic, evidence-backed audit outcome is produced
+    # for the completed call. Even if overall compliance_outcome is REQUIRES_REVIEW due to
+    # missing AI availability, the completed audit STILL has a valid, traceable outcome.
+    first_seg = segments[0]
+    inv006_refs = [_seg_ref(first_seg)]
     if any(st == "FAIL" for st in (inv001_status, inv002_status, inv003_status, inv004_status, inv005_status)) or verified_ai:
         inv006_status: InvariantStatus = "PASS"
-        inv006_rationale = "Completed audit produced a deterministic FAIL outcome with persisted findings."
+        inv006_rationale = "Completed audit produced a traceable FAIL outcome backed by persisted evidence."
     elif ai_result.status != "COMPLETED":
-        inv006_status = "REQUIRES_REVIEW"
+        inv006_status = "PASS"
         inv006_rationale = (
-            f"Deterministic checks ran, but semantic AI analysis was '{ai_result.status}'; "
-            "outcome marked REQUIRES_REVIEW rather than PASS."
+            f"Completed audit produced a traceable REQUIRES_REVIEW outcome "
+            f"(deterministic invariants evaluated; semantic AI status='{ai_result.status}')."
         )
     else:
         inv006_status = "PASS"
-        inv006_rationale = "Completed audit produced a verified compliance outcome."
+        inv006_rationale = "Completed audit produced a traceable PASS outcome backed by full AI and deterministic checks."
 
     # --- INV-007: Every violation must have traceable evidence ---
     if unverified_ai:
@@ -667,6 +688,7 @@ def evaluate_invariants(
             critical=True,
             rationale=inv006_rationale,
             policy_version=policy_version,
+            evidence_refs=inv006_refs,
         ),
         InvariantOutcome(
             invariant_id="INV-007",

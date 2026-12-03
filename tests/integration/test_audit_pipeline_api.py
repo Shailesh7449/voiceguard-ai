@@ -93,6 +93,10 @@ def test_end_to_end_audit_pipeline_without_gemini_key(
     assert len(report["violations"]) >= 2
     assert len(report["evidence_records"]) >= 2
     assert len(report["escalations"]) == 1
+    # Heuristic confidence must never be mislabeled as calibrated confidence
+    for v_item in report["violations"]:
+        assert v_item["confidence_source"] == "heuristic"
+        assert v_item["calibrated_confidence"] is None
 
     # 3. Idempotent replay returns same audit_run_id with 200 OK
     replay = client.post(
@@ -276,4 +280,11 @@ def test_sample_calls_dataset_valid_and_auditable(
         call_id = ingest_resp.json()["id"]
         audit_resp = client.post(f"/api/v1/calls/{call_id}/audit", headers=admin_headers)
         assert audit_resp.status_code == 201
-        assert audit_resp.json()["status"] == "COMPLETED"
+        report = audit_resp.json()
+        assert report["status"] == "COMPLETED"
+        inv_map = {i["invariant_id"]: i["status"] for i in report["invariant_results"]}
+        # INV-006 regression: every completed call with transcript has a traceable audit outcome
+        assert inv_map["INV-006"] == "PASS"
+        if sample["external_call_id"] == "SAMPLE-COMPLIANT-001":
+            assert len(report["evidence_records"]) >= 2
+            assert report["compliance_outcome"] == "REQUIRES_REVIEW"

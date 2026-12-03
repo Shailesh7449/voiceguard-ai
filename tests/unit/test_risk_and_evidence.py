@@ -1,9 +1,14 @@
-"""Unit and property-based tests for evidence verification and mathematical risk scoring."""
+"""Unit and property-based tests for evidence verification, risk scoring, and confidence calibration."""
 
+import pytest
 from hypothesis import given, settings as hyp_settings
 from hypothesis import strategies as st
 
-from app.risk.calculator import calibrate_confidence, calculate_risk, deduplicate_violations
+from app.risk.calculator import (
+    ValidatedLogisticCalibrator,
+    calculate_risk,
+    deduplicate_violations,
+)
 from app.rules.evidence import verify_quote_in_segments
 from app.rules.invariants import CandidateViolation, InvariantOutcome
 
@@ -76,10 +81,53 @@ def test_risk_deduplication_and_critical_override() -> None:
     assert risk.risk_level == "Critical"
 
 
-def test_calibrated_confidence_distinguished_from_heuristic() -> None:
-    assert calibrate_confidence(0.9, "ai", True) < 0.9
-    assert calibrate_confidence(0.9, "ai", False) <= 0.15
-    assert 0.75 <= calibrate_confidence(0.5, "deterministic", True) <= 0.98
+def test_heuristic_confidence_is_never_mislabeled_as_calibrated_without_validated_calibrator() -> None:
+    v = CandidateViolation(
+        policy_code="POL-003",
+        category="pii_disclosure",
+        severity="Critical",
+        explanation="SSN leak",
+        evidence_quote="Your SSN is 123-45-6789",
+        segment_index=0,
+        timestamp_seconds=1.5,
+        heuristic_confidence=0.97,
+        recommended_action="Mask PII",
+        source="deterministic",
+        evidence_hash="h1",
+        verified_in_transcript=True,
+    )
+    outcomes = [InvariantOutcome("INV-003", "No PII leak", "FAIL", True, "SSN leaked", "1.0.0")]
+
+    # Without calibrator: calibrated_confidence MUST remain None
+    risk_no_cal = calculate_risk([v], outcomes, {"POL-003": 1.8})
+    assert risk_no_cal.confidence_source == "heuristic"
+    assert risk_no_cal.deduplicated_violations[0].heuristic_confidence == 0.97
+    assert risk_no_cal.deduplicated_violations[0].calibrated_confidence is None
+    assert risk_no_cal.deduplicated_violations[0].confidence_source == "heuristic"
+
+    # Unfit calibrator must NOT be treated as validated
+    unfit_cal = ValidatedLogisticCalibrator()
+    assert unfit_cal.is_validated is False
+    with pytest.raises(RuntimeError):
+        unfit_cal.calibrate(0.97, "deterministic")
+    risk_unfit = calculate_risk([v], outcomes, {"POL-003": 1.8}, calibrator=unfit_cal)
+    assert risk_unfit.confidence_source == "heuristic"
+    assert risk_unfit.deduplicated_violations[0].calibrated_confidence is None
+
+    # Validated calibrator fit + holdout validated produces genuine calibrated_confidence
+    cal = ValidatedLogisticCalibrator()
+    brier = cal.fit_and_validate(
+        train_scores=[0.1, 0.2, 0.25, 0.3, 0.4, 0.65, 0.75, 0.85, 0.9, 0.95],
+        train_labels=[0, 0, 0, 0, 0, 1, 1, 1, 1, 1],
+        val_scores=[0.15, 0.35, 0.7, 0.85, 0.92],
+        val_labels=[0, 0, 1, 1, 1],
+    )
+    assert cal.is_validated is True
+    assert 0.0 <= brier <= 0.5
+    risk_cal = calculate_risk([v], outcomes, {"POL-003": 1.8}, calibrator=cal)
+    assert risk_cal.confidence_source == "statistically_calibrated"
+    assert risk_cal.deduplicated_violations[0].calibrated_confidence is not None
+    assert risk_cal.deduplicated_violations[0].confidence_source == "statistically_calibrated"
 
 
 @hyp_settings(max_examples=50)

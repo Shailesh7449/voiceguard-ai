@@ -2,7 +2,9 @@
 
 import json
 import logging
+from pathlib import Path
 
+from app.config import Settings
 from app.core.logging import JsonRedactingFormatter
 from app.core.security import redact_pii
 
@@ -43,3 +45,23 @@ def test_json_redacting_formatter_emits_valid_json_without_pii() -> None:
     assert parsed["call_id"] == "call_123"
     assert "123-45-6789" not in parsed["message"]
     assert "[REDACTED_SSN]" in parsed["message"]
+
+
+def test_dotenv_configuration_loads_gemini_key_as_secret_without_exposing_value(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    env_file = tmp_path / ".env"
+    sentinel_secret = "AIzaSyTestFakeKeyDoNotLog1234567890"
+    env_file.write_text(
+        f"GEMINI_API_KEY={sentinel_secret}\nGEMINI_MODEL=gemini-2.5-flash\n",
+        encoding="utf-8",
+    )
+    loaded = Settings(_env_file=env_file)
+    assert loaded.gemini_api_key is not None
+    assert loaded.gemini_api_key.get_secret_value() == sentinel_secret
+    assert sentinel_secret not in repr(loaded)
+    assert sentinel_secret not in str(loaded)
+    assert sentinel_secret not in redact_pii(f"debug token {sentinel_secret}")

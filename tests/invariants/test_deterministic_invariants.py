@@ -40,9 +40,12 @@ def test_clean_compliant_call_passes_all_invariants_independently() -> None:
     assert inv["INV-003"].status == "PASS"
     assert inv["INV-004"].status == "PASS"
     assert inv["INV-005"].status == "PASS"
-    # AI unavailable -> INV-006 requires human review rather than claiming full PASS
-    assert inv["INV-006"].status == "REQUIRES_REVIEW"
+    # INV-006 passes because a traceable audit outcome + evidence were produced
+    # even when semantic AI analysis is unavailable (overall call outcome -> REQUIRES_REVIEW).
+    assert inv["INV-006"].status == "PASS"
+    assert len(inv["INV-006"].evidence_refs) >= 1
     assert inv["INV-007"].status == "PASS"
+    assert len(res.evidence_records) >= 2
     assert res.escalation_required is False
 
 

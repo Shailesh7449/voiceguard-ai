@@ -326,8 +326,9 @@ class AuditService:
                         explanation=v.explanation,
                         evidence_quote=v.evidence_quote,
                         timestamp_seconds=v.timestamp_seconds,
-                        heuristic_confidence=v.heuristic_confidence,
+                        heuristic_confidence=sv.heuristic_confidence,
                         calibrated_confidence=sv.calibrated_confidence,
+                        confidence_source=sv.confidence_source,
                         recommended_action=v.recommended_action,
                         source=v.source,
                     )

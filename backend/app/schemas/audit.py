@@ -28,7 +28,8 @@ class ViolationOut(BaseModel):
     evidence_quote: str
     timestamp_seconds: float | None
     heuristic_confidence: float
-    calibrated_confidence: float
+    calibrated_confidence: float | None = None
+    confidence_source: str = "heuristic"
     recommended_action: str
     source: str
     created_at: datetime

@@ -1,6 +1,9 @@
 """Mathematical risk scoring: R = SUM(w_i * s_i * c_i) normalized to 0-100."""
 
+import math
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Literal, Protocol
 
 from app.rules.evidence import normalize_text
 from app.rules.invariants import CandidateViolation, InvariantOutcome
@@ -23,15 +26,95 @@ SEVERITY_RANK: dict[str, int] = {
 MAX_REFERENCE_RAW_RISK = 40.0
 CRITICAL_OVERRIDE_FLOOR = 75.0
 
+ConfidenceSource = Literal["heuristic", "statistically_calibrated"]
+
+
+class ConfidenceCalibrator(Protocol):
+    """Protocol for a statistically validated probability calibrator."""
+
+    is_validated: bool
+
+    def calibrate(self, heuristic_confidence: float, source: str) -> float:
+        """Transform raw heuristic confidence into a calibrated probability."""
+        ...
+
+
+class ValidatedLogisticCalibrator:
+    """
+    Logistic (Platt-style) confidence calibrator fit and validated on labeled samples.
+
+    Remains unvalidated (`is_validated=False`) until `fit_and_validate` runs on
+    both training and holdout validation sets with non-degenerate binary labels.
+    """
+
+    def __init__(self) -> None:
+        self.slope: float = 1.0
+        self.intercept: float = 0.0
+        self.is_validated: bool = False
+        self.validation_brier_score: float | None = None
+
+    def fit_and_validate(
+        self,
+        train_scores: Sequence[float],
+        train_labels: Sequence[int],
+        val_scores: Sequence[float],
+        val_labels: Sequence[int],
+        epochs: int = 200,
+        lr: float = 0.25,
+    ) -> float:
+        """Fit logistic scaling parameters and compute holdout Brier score."""
+        if len(train_scores) < 10 or len(val_scores) < 5:
+            raise ValueError("Insufficient samples to fit and validate confidence calibrator.")
+        if len(set(train_labels)) < 2 or len(set(val_labels)) < 2:
+            raise ValueError("Both positive and negative labels are required for calibration.")
+
+        w = 1.0
+        b = 0.0
+        n = float(len(train_scores))
+        for _ in range(epochs):
+            grad_w = 0.0
+            grad_b = 0.0
+            for x, y in zip(train_scores, train_labels, strict=True):
+                z = max(-20.0, min(20.0, w * x + b))
+                pred = 1.0 / (1.0 + math.exp(-z))
+                err = pred - float(y)
+                grad_w += err * x
+                grad_b += err
+            w -= lr * (grad_w / n)
+            b -= lr * (grad_b / n)
+
+        self.slope = w
+        self.intercept = b
+
+        brier = sum(
+            (self._predict(x) - float(y)) ** 2 for x, y in zip(val_scores, val_labels, strict=True)
+        ) / float(len(val_scores))
+        self.validation_brier_score = round(brier, 6)
+        self.is_validated = True
+        return self.validation_brier_score
+
+    def _predict(self, raw_score: float) -> float:
+        z = max(-20.0, min(20.0, self.slope * raw_score + self.intercept))
+        return max(0.01, min(0.99, round(1.0 / (1.0 + math.exp(-z)), 4)))
+
+    def calibrate(self, heuristic_confidence: float, source: str) -> float:
+        if not self.is_validated:
+            raise RuntimeError("Calibrator must be fit and validated before calling calibrate().")
+        clamped = max(0.0, min(1.0, float(heuristic_confidence)))
+        return self._predict(clamped)
+
 
 @dataclass(frozen=True)
 class ScoredViolation:
-    """Deduplicated violation paired with heuristic and calibrated confidence."""
+    """Deduplicated violation paired with explicit heuristic vs calibrated confidence metadata."""
 
     violation: CandidateViolation
     policy_weight: float
     severity_score: float
-    calibrated_confidence: float
+    heuristic_confidence: float
+    calibrated_confidence: float | None
+    confidence_source: ConfidenceSource
+    effective_confidence: float
     weighted_contribution: float
 
 
@@ -44,29 +127,8 @@ class RiskAssessment:
     final_score: float
     risk_level: str
     critical_override_applied: bool
+    confidence_source: ConfidenceSource
     deduplicated_violations: list[ScoredViolation]
-
-
-def calibrate_confidence(
-    heuristic_confidence: float,
-    source: str,
-    verified_in_transcript: bool,
-) -> float:
-    """
-    Distinguish heuristic confidence from calibrated confidence.
-
-    Note: Without a labeled historical calibration corpus, this applies an explicit,
-    documented shrinkage mapping rather than claiming empirical Platt calibration:
-    - Unverified quotes are clamped to <= 0.15.
-    - AI findings undergo conservative shrinkage (0.85 * c + 0.05) clamped to [0.10, 0.95].
-    - Deterministic transcript-matched rules map to [0.75, 0.98].
-    """
-    c = max(0.0, min(1.0, float(heuristic_confidence)))
-    if not verified_in_transcript:
-        return round(min(0.15, c * 0.2), 4)
-    if source == "deterministic":
-        return round(max(0.75, min(0.98, 0.70 + 0.28 * c)), 4)
-    return round(max(0.10, min(0.95, 0.85 * c + 0.05)), 4)
 
 
 def deduplicate_violations(violations: list[CandidateViolation]) -> list[CandidateViolation]:
@@ -85,9 +147,16 @@ def deduplicate_violations(violations: list[CandidateViolation]) -> list[Candida
         if existing is None:
             deduped[key] = v
             continue
-        # Prefer deterministic source or higher severity/confidence
-        existing_rank = (SEVERITY_RANK.get(existing.severity, 0), 1 if existing.source == "deterministic" else 0, existing.heuristic_confidence)
-        candidate_rank = (SEVERITY_RANK.get(v.severity, 0), 1 if v.source == "deterministic" else 0, v.heuristic_confidence)
+        existing_rank = (
+            SEVERITY_RANK.get(existing.severity, 0),
+            1 if existing.source == "deterministic" else 0,
+            existing.heuristic_confidence,
+        )
+        candidate_rank = (
+            SEVERITY_RANK.get(v.severity, 0),
+            1 if v.source == "deterministic" else 0,
+            v.heuristic_confidence,
+        )
         if candidate_rank > existing_rank:
             deduped[key] = v
     return list(deduped.values())
@@ -97,28 +166,48 @@ def calculate_risk(
     violations: list[CandidateViolation],
     invariant_outcomes: list[InvariantOutcome],
     policy_weights: dict[str, float],
+    calibrator: ConfidenceCalibrator | None = None,
 ) -> RiskAssessment:
-    """Compute R = SUM(w_i * s_i * c_i) normalized to 0-100 with critical override."""
+    """
+    Compute R = SUM(w_i * s_i * c_i) normalized to 0-100 with critical override.
+
+    Heuristic confidences are never labelled as `calibrated_confidence` unless
+    a validated `ConfidenceCalibrator` (`is_validated=True`) is supplied.
+    """
     unique_violations = deduplicate_violations(violations)
     scored: list[ScoredViolation] = []
     raw_total = 0.0
+    using_calibrated = calibrator is not None and calibrator.is_validated
+    overall_conf_source: ConfidenceSource = (
+        "statistically_calibrated" if using_calibrated else "heuristic"
+    )
 
     for v in unique_violations:
         w_i = float(policy_weights.get(v.policy_code, 1.0))
         s_i = SEVERITY_SCORES.get(v.severity, 1.0)
-        c_i = calibrate_confidence(
-            v.heuristic_confidence,
-            source=v.source,
-            verified_in_transcript=v.verified_in_transcript,
-        )
-        contribution = round(w_i * s_i * c_i, 4)
+        heur_c = round(max(0.0, min(1.0, float(v.heuristic_confidence))), 4)
+
+        if using_calibrated:
+            assert calibrator is not None
+            cal_c: float | None = calibrator.calibrate(heur_c, v.source)
+            eff_c = cal_c
+            conf_source: ConfidenceSource = "statistically_calibrated"
+        else:
+            cal_c = None
+            eff_c = heur_c
+            conf_source = "heuristic"
+
+        contribution = round(w_i * s_i * eff_c, 4)
         raw_total += contribution
         scored.append(
             ScoredViolation(
                 violation=v,
                 policy_weight=w_i,
                 severity_score=s_i,
-                calibrated_confidence=c_i,
+                heuristic_confidence=heur_c,
+                calibrated_confidence=cal_c,
+                confidence_source=conf_source,
+                effective_confidence=eff_c,
                 weighted_contribution=contribution,
             )
         )
@@ -149,5 +238,6 @@ def calculate_risk(
         final_score=round(final_score, 2),
         risk_level=risk_level,
         critical_override_applied=critical_override,
+        confidence_source=overall_conf_source,
         deduplicated_violations=scored,
     )
