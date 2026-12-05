@@ -5,6 +5,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.schemas.jobs import ProcessingJobOut
+
 
 class TranscriptSegmentInput(BaseModel):
     """Input schema for a single transcript segment."""
@@ -38,7 +40,7 @@ class CallCreateRequest(BaseModel):
     agent_id: str | None = Field(default=None, max_length=128)
     customer_ref: str | None = Field(default=None, max_length=128)
     channel: str = Field(default="voice", min_length=1, max_length=32)
-    language: str = Field(default="en", min_length=2, max_length=16)
+    language: str = Field(default="auto", min_length=2, max_length=16)
     duration_seconds: float | None = Field(default=None, ge=0.0)
     transcript_text: str | None = Field(default=None, max_length=500_000)
     segments: list[TranscriptSegmentInput] | None = None
@@ -70,6 +72,9 @@ class AuditRunSummaryOut(BaseModel):
     model_version: str
     risk_score: float | None
     risk_level: str | None
+    fraud_risk_score: float | None = None
+    fraud_risk_level: str | None = None
+    policy_violation_score: float | None = None
     compliance_outcome: str | None
     escalation_required: bool
     created_at: datetime
@@ -93,6 +98,7 @@ class CallSummaryOut(BaseModel):
     customer_ref: str | None
     channel: str
     language: str
+    language_probability: float | None = None
     duration_seconds: float | None
     transcription_status: str = "NOT_REQUIRED"
     transcription_error: str | None = None
@@ -107,6 +113,7 @@ class CallSummaryOut(BaseModel):
     updated_at: datetime
     segment_count: int = 0
     duplicate: bool = False
+    processing_job: ProcessingJobOut | None = None
 
 
 class CallDetailOut(CallSummaryOut):

@@ -254,3 +254,102 @@ def calculate_risk(
         confidence_source=overall_conf_source,
         deduplicated_violations=scored,
     )
+
+
+FRAUD_CATEGORY_WEIGHTS: dict[str, float] = {
+    "otp_pin_harvesting": 2.2,
+    "safe_account_scam": 2.2,
+    "upi_payment_scam": 2.0,
+    "account_takeover": 2.0,
+    "pii_harvesting": 1.9,
+    "bank_impersonation": 1.8,
+    "coercion_secrecy": 1.8,
+    "phishing_link": 1.7,
+    "fake_kyc_refund": 1.6,
+}
+MAX_REFERENCE_RAW_FRAUD = 28.0
+
+
+@dataclass(frozen=True)
+class FraudRiskAssessment:
+    """Independent explainable fraud risk score (0-100, distinct from policy score)."""
+
+    raw_score: float
+    normalized_score: float
+    final_score: float
+    risk_level: str
+    critical_override_applied: bool
+    confidence_source: ConfidenceSource
+    deduplicated_findings: list
+
+
+def calculate_fraud_risk(findings: list) -> FraudRiskAssessment:
+    """
+    Compute F = SUM(w_k * s_k * c_k) normalized to 0-100 across verified fraud findings.
+
+    Heuristic and model-reported confidences are never labelled as calibrated probabilities.
+    """
+    deduped: dict[tuple[str, str], object] = {}
+    for f in findings:
+        if not getattr(f, "verified_in_transcript", True):
+            continue
+        seg_idx = getattr(f, "segment_index", None)
+        quote = getattr(f, "evidence_quote", "")
+        key_text = f"seg:{seg_idx}" if seg_idx is not None else normalize_text(quote)[:120]
+        key = (f.category, key_text)
+        existing = deduped.get(key)
+        if existing is None:
+            deduped[key] = f
+            continue
+        rank_new = (
+            SEVERITY_RANK.get(f.severity, 0),
+            1 if f.detection_method == "deterministic" else 0,
+            f.confidence,
+        )
+        rank_old = (
+            SEVERITY_RANK.get(existing.severity, 0),
+            1 if existing.detection_method == "deterministic" else 0,
+            existing.confidence,
+        )
+        if rank_new > rank_old:
+            deduped[key] = f
+
+    unique = list(deduped.values())
+    raw_total = 0.0
+    for f in unique:
+        w_k = FRAUD_CATEGORY_WEIGHTS.get(f.category, 1.5)
+        s_k = SEVERITY_SCORES.get(f.severity, 1.0)
+        c_k = round(max(0.0, min(1.0, float(f.confidence))), 4)
+        raw_total += round(w_k * s_k * c_k, 4)
+
+    sources = {f.confidence_source for f in unique}
+    if len(sources) > 1:
+        conf_source: ConfidenceSource = "mixed_uncalibrated"
+    elif sources == {"model_reported"}:
+        conf_source = "model_reported"
+    else:
+        conf_source = "heuristic"
+
+    raw_total = round(raw_total, 4)
+    normalized = min(100.0, round((raw_total / MAX_REFERENCE_RAW_FRAUD) * 100.0, 2))
+    has_critical = any(f.severity == "Critical" for f in unique)
+    final_score = max(normalized, CRITICAL_OVERRIDE_FLOOR) if has_critical else normalized
+
+    if final_score >= 75.0 or has_critical:
+        level = "Critical"
+    elif final_score >= 45.0:
+        level = "High"
+    elif final_score >= 20.0:
+        level = "Medium"
+    else:
+        level = "Low"
+
+    return FraudRiskAssessment(
+        raw_score=raw_total,
+        normalized_score=normalized,
+        final_score=round(final_score, 2),
+        risk_level=level,
+        critical_override_applied=has_critical,
+        confidence_source=conf_source,
+        deduplicated_findings=unique,
+    )

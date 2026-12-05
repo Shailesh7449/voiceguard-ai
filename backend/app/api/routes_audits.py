@@ -92,6 +92,7 @@ def list_audits(
             select(AuditRun)
             .options(
                 selectinload(AuditRun.violations),
+                selectinload(AuditRun.fraud_findings),
                 selectinload(AuditRun.invariant_results),
                 selectinload(AuditRun.evidence_records),
                 selectinload(AuditRun.escalations),
@@ -125,6 +126,7 @@ def get_audit(
         select(AuditRun)
         .options(
             selectinload(AuditRun.violations),
+            selectinload(AuditRun.fraud_findings),
             selectinload(AuditRun.invariant_results),
             selectinload(AuditRun.evidence_records),
             selectinload(AuditRun.escalations),

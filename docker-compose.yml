@@ -26,7 +26,7 @@ services:
       APP_ENV: ${APP_ENV:-production}
       DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql+psycopg://voiceguard:voiceguard_dev_password@postgres:5432/voiceguard}
       AUDIO_STORAGE_DIR: /app/data/audio
-      API_AUTH_ENABLED: ${API_AUTH_ENABLED:-true}
+      API_AUTH_ENABLED: ${API_AUTH_ENABLED:-false}
       API_KEY_ADMIN: ${API_KEY_ADMIN:-vg-dev-admin-key-change-me}
       API_KEY_AUDITOR: ${API_KEY_AUDITOR:-vg-dev-auditor-key-change-me}
       API_KEY_INGEST: ${API_KEY_INGEST:-vg-dev-ingest-key-change-me}

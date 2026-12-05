@@ -22,8 +22,9 @@ class AudioStorage:
 
     def _resolve_target(self, call_id: str, ext: str) -> tuple[Path, Path]:
         safe_ext = ext if ext.startswith(".") else f".{ext}"
-        target_path = (self.base_dir / f"{call_id}{safe_ext}").resolve()
-        if not str(target_path).startswith(str(self.base_dir.resolve())):
+        storage_root = self.base_dir.resolve()
+        target_path = (storage_root / f"{call_id}{safe_ext}").resolve()
+        if not target_path.is_relative_to(storage_root):
             raise ValueError("Resolved audio storage path escaped base directory.")
         return target_path, target_path.with_suffix(f"{safe_ext}.tmp")
 

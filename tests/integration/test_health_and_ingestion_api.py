@@ -20,7 +20,10 @@ def _make_wav_bytes() -> bytes:
     return buf.getvalue()
 
 
-def test_health_endpoint_returns_healthy_without_exposing_secrets(client: TestClient) -> None:
+def test_health_endpoint_returns_healthy_without_exposing_secrets(
+    client: TestClient,
+    tmp_path: Path,
+) -> None:
     resp = client.get("/api/v1/health")
     assert resp.status_code == 200
     body = resp.json()
@@ -28,7 +31,26 @@ def test_health_endpoint_returns_healthy_without_exposing_secrets(client: TestCl
     assert body["database_status"] == "ok"
     assert body["active_policies_count"] == 7
     assert body["gemini_configured"] is False
+    assert body["open_access"] is False
+    assert isinstance(body["max_audio_file_size_bytes"], int) and body["max_audio_file_size_bytes"] > 0
     assert "api_key" not in json.dumps(body).lower()
+
+    # Open-access mode advertises open_access=True without exposing secrets
+    from app.main import create_app
+
+    open_settings = Settings(
+        _env_file=None,
+        app_env="testing",
+        database_url=f"sqlite:///{(tmp_path / 'open_health.db').as_posix()}",
+        audio_storage_dir=tmp_path / "open_audio",
+        api_auth_enabled=False,
+        max_audio_file_size_bytes=52_428_800,
+    )
+    with TestClient(create_app(custom_settings=open_settings)) as open_client:
+        open_body = open_client.get("/api/v1/health").json()
+        assert open_body["open_access"] is True
+        assert open_body["max_audio_file_size_bytes"] == 52_428_800
+        assert "api_key" not in json.dumps(open_body).lower()
 
 
 def test_rbac_enforcement_on_call_endpoints(
@@ -153,3 +175,61 @@ def test_invalid_audio_and_missing_call_errors(
 
     not_found = client.get("/api/v1/calls/call_does_not_exist", headers=viewer_headers)
     assert not_found.status_code == 404
+
+
+def test_open_access_demo_allows_unauthenticated_workflows_and_enforces_rate_limits(
+    tmp_path: Path,
+) -> None:
+    """Default open-access mode works without X-API-Key while enforcing upload validation & rate limiting."""
+    from app.main import create_app
+
+    settings = Settings(
+        _env_file=None,
+        app_env="testing",
+        database_url=f"sqlite:///{(tmp_path / 'open_demo.db').as_posix()}",
+        audio_storage_dir=tmp_path / "audio",
+        rate_limit_enabled=True,
+        rate_limit_write_rpm=3,
+        rate_limit_read_rpm=50,
+        rate_limit_enforce_in_tests=True,
+    )
+    assert settings.api_auth_enabled is False
+
+    wav_bytes = _make_wav_bytes()
+    with TestClient(create_app(custom_settings=settings)) as open_client:
+        health = open_client.get("/api/v1/health").json()
+        assert health["open_access"] is True
+        assert "api_key" not in json.dumps(health).lower()
+
+        # Upload & read works with zero credentials
+        c_res = open_client.post(
+            "/api/v1/calls",
+            files={"file": ("open.wav", wav_bytes, "audio/wav")},
+        )
+        assert c_res.status_code == 201
+        cid = c_res.json()["id"]
+
+        assert open_client.get(f"/api/v1/calls/{cid}").status_code == 200
+        assert open_client.get("/api/v1/metrics/overview").status_code == 200
+
+        # Invalid extension still rejected cleanly (2nd write)
+        bad = open_client.post(
+            "/api/v1/calls",
+            files={"file": ("evil.txt", b"hello", "text/plain")},
+        )
+        assert bad.status_code == 415
+
+        # 3rd write succeeds
+        third = open_client.post(
+            "/api/v1/calls",
+            json={"transcript_text": "Agent: Hello, I am recording. Do you consent?"},
+        )
+        assert third.status_code == 201
+
+        # 4th write exceeds write RPM=3 -> HTTP 429 + Retry-After header
+        fourth = open_client.post(
+            "/api/v1/calls",
+            json={"transcript_text": "Agent: Rate limit check."},
+        )
+        assert fourth.status_code == 429
+        assert "Retry-After" in fourth.headers

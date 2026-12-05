@@ -50,6 +50,8 @@ def health_check(
         database_status=db_status,
         active_policies_count=active_policies,
         gemini_configured=gemini_configured,
+        open_access=not settings.api_auth_enabled,
+        max_audio_file_size_bytes=settings.max_audio_file_size_bytes,
         timestamp=datetime.now(timezone.utc),
     )
     return JSONResponse(status_code=http_status, content=payload.model_dump(mode="json"))

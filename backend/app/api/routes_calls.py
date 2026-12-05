@@ -158,6 +158,7 @@ async def _parse_call_submission(
 )
 async def create_call(
     request: Request,
+    auto_process: bool = Query(default=False, description="Queue background Faster-Whisper + audit immediately"),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     _principal: Principal = Depends(require_roles(Role.ADMIN, Role.INGEST, Role.AUDITOR)),
     service: CallIngestionService = Depends(get_ingestion_service),
@@ -172,6 +173,13 @@ async def create_call(
         audio_filename=audio_filename,
         audio_content_type=audio_content_type,
     )
+    if auto_process and not result.duplicate:
+        run_out, should_exec = request.app.state.audit_service.create_or_get_audit_run(
+            call_id=result.id
+        )
+        if should_exec:
+            await request.app.state.worker_pool.enqueue(run_out.id)
+        result = service.get_call(result.id)
     resp_status = status.HTTP_200_OK if result.duplicate else status.HTTP_201_CREATED
     return JSONResponse(status_code=resp_status, content=result.model_dump(mode="json"))
 
@@ -224,6 +232,7 @@ def get_call(
 )
 def get_call_audio(
     call_id: str,
+    request: Request,
     _principal: Principal = Depends(
         require_roles(Role.ADMIN, Role.AUDITOR, Role.INGEST, Role.VIEWER)
     ),
@@ -235,7 +244,10 @@ def get_call_audio(
         raise HTTPException(status_code=404, detail=f"Call '{call_id}' not found.")
     if not call.audio_path:
         raise HTTPException(status_code=404, detail=f"Call '{call_id}' has no stored audio.")
-    audio_file = Path(call.audio_path)
+    storage_root = request.app.state.audio_storage.base_dir.resolve()
+    audio_file = Path(call.audio_path).resolve()
+    if not audio_file.is_relative_to(storage_root):
+        raise HTTPException(status_code=403, detail="Invalid audio storage path.")
     if not audio_file.exists():
         raise HTTPException(status_code=404, detail="Audio file missing from storage.")
     media_type = call.audio_content_type or ("audio/mpeg" if audio_file.suffix.lower() == ".mp3" else "audio/wav")

@@ -6,8 +6,12 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
+.hypothesis/
 .coverage
 htmlcov/
+.tmp*/
+test-results/
+playwright-report/
 
 # Environment & Secrets
 .env

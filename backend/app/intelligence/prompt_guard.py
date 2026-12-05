@@ -70,9 +70,15 @@ def build_untrusted_transcript_prompt(
     transcript_block = "\n".join(transcript_lines) if transcript_lines else "(Empty transcript)"
 
     return (
-        "Evaluate the call transcript below for privacy violations, unauthorized disclosure, "
+        "Evaluate the call transcript below for BOTH:\n"
+        "1. Compliance & Policy Violations (`findings`): privacy violations, unauthorized PII/credential disclosure, "
         "missing consent, unauthorized account actions, missing identity verification, unsafe instructions, "
-        "policy violations, unsupported claims, hallucinations, deceptive behaviour, and failure to escalate.\n\n"
+        "policy violations, unsupported claims, hallucinations, deceptive behaviour, and failure to escalate.\n"
+        "2. Fraud & Social Engineering (`fraud_findings`): bank impersonation, fake KYC/refund claims, OTP/PIN/CVV harvesting, "
+        "safe-account transfer scams, UPI/QR/remote-access scams, coercion/secrecy directives (e.g., telling victims not to tell branch staff), "
+        "phishing links, and account takeover attempts.\n"
+        "CONTEXT RULE: Distinguish between an active scammer/unauthorized agent and a legitimate customer REPORTING a scam in the past tense. "
+        "Do NOT flag a customer reporting fraud or benign non-financial conversations (such as podcasts or casual updates) as fraud perpetration.\n\n"
         f"ACTIVE POLICIES:\n{policies_block}\n\n"
         f"{start_tag}\n{transcript_block}\n{end_tag}\n"
     )

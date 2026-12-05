@@ -6,6 +6,8 @@ export interface HealthResponse {
   database_status: string;
   active_policies_count: number;
   gemini_configured: boolean;
+  open_access?: boolean;
+  max_audio_file_size_bytes?: number;
   timestamp: string;
 }
 
@@ -26,10 +28,53 @@ export interface AuditRunSummary {
   model_version: string;
   risk_score: number | null;
   risk_level: string | null;
+  fraud_risk_score?: number | null;
+  fraud_risk_level?: string | null;
+  policy_violation_score?: number | null;
   compliance_outcome: string | null;
   escalation_required: boolean;
   created_at: string;
   completed_at: string | null;
+}
+
+export interface ProcessingJob {
+  id: string;
+  call_id: string;
+  audit_run_id: string | null;
+  stage: "UPLOADED" | "QUEUED" | "TRANSCRIBING" | "TRANSCRIBED" | "AUDITING" | "COMPLETED" | "FAILED" | string;
+  status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | string;
+  worker_id: string | null;
+  progress_pct: number;
+  transcription_progress_pct: number;
+  audit_progress_pct: number;
+  audio_duration_seconds: number | null;
+  processed_audio_seconds: number;
+  segments_transcribed: number;
+  estimated_rtf: number | null;
+  estimated_total_seconds: number | null;
+  estimated_remaining_seconds: number | null;
+  estimated_completion_at: string | null;
+  elapsed_seconds: number | null;
+  attempt_count: number;
+  max_attempts: number;
+  error_stage: string | null;
+  error_message: string | null;
+  queued_at: string | null;
+  started_at: string | null;
+  transcription_started_at: string | null;
+  transcription_completed_at: string | null;
+  audit_started_at: string | null;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProcessingJobListResponse {
+  items: ProcessingJob[];
+  total: number;
+  active_count: number;
+  queued_count: number;
+  failed_count: number;
 }
 
 export interface CallSummary {
@@ -45,6 +90,7 @@ export interface CallSummary {
   customer_ref: string | null;
   channel: string;
   language: string;
+  language_probability?: number | null;
   duration_seconds: number | null;
   transcription_status: string;
   transcription_error: string | null;
@@ -59,6 +105,7 @@ export interface CallSummary {
   updated_at: string;
   segment_count: number;
   duplicate: boolean;
+  processing_job?: ProcessingJob | null;
 }
 
 export interface CallDetail extends CallSummary {
@@ -96,6 +143,26 @@ export interface ViolationListResponse {
   total: number;
   limit: number;
   offset: number;
+}
+
+export interface FraudFinding {
+  id: string;
+  audit_run_id: string;
+  call_id: string;
+  category: string;
+  severity: "Critical" | "High" | "Medium" | "Low" | string;
+  explanation: string;
+  evidence_quote: string;
+  speaker: string;
+  start_time: number | null;
+  end_time: number | null;
+  confidence: number;
+  confidence_source: string;
+  detection_method: string;
+  recommended_action: string;
+  related_policy_or_invariant: string;
+  verified_in_transcript: boolean;
+  created_at: string;
 }
 
 export interface InvariantResult {
@@ -146,6 +213,9 @@ export interface AuditRunDetail {
   model_version: string;
   risk_score: number | null;
   risk_level: string | null;
+  fraud_risk_score?: number | null;
+  fraud_risk_level?: string | null;
+  policy_violation_score?: number | null;
   compliance_outcome: string | null;
   escalation_required: boolean;
   summary: string | null;
@@ -156,6 +226,7 @@ export interface AuditRunDetail {
   created_at: string;
   duplicate: boolean;
   violations: Violation[];
+  fraud_findings?: FraudFinding[];
   invariant_results: InvariantResult[];
   evidence_records: EvidenceRecord[];
   escalations: EscalationRecord[];
@@ -241,15 +312,21 @@ export interface OverviewMetrics {
   completed_audits: number;
   failed_audits: number;
   requires_review_calls: number;
+  unknown_outcome_calls?: number;
   compliance_rate: number;
+  compliance_rate_denominator?: number;
+  compliance_rate_definition?: string;
   critical_violations: number;
   total_violations: number;
   open_escalations: number;
   avg_risk_score: number;
   risk_distribution: Record<string, number>;
+  fraud_risk_calls?: number;
+  fraud_risk_distribution?: Record<string, number>;
   avg_audit_latency_ms: number;
   p50_audit_latency_ms: number;
   p95_audit_latency_ms: number;
+  p99_audit_latency_ms: number;
   error_rate: number;
   gemini_configured: boolean;
   gemini_model: string;

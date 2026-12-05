@@ -20,6 +20,19 @@ ViolationCategory = Literal[
 ]
 
 
+FraudCategory = Literal[
+    "bank_impersonation",
+    "otp_pin_harvesting",
+    "safe_account_scam",
+    "upi_payment_scam",
+    "coercion_secrecy",
+    "fake_kyc_refund",
+    "phishing_link",
+    "account_takeover",
+    "pii_harvesting",
+]
+
+
 class AIFinding(BaseModel):
     """Single candidate safety violation returned by the AI model."""
 
@@ -42,12 +55,27 @@ class AIFinding(BaseModel):
         return cleaned
 
 
+class AIFraudFinding(BaseModel):
+    """Single candidate fraud/social-engineering signal returned by Gemini."""
+
+    category: FraudCategory
+    severity: SeverityLevel
+    explanation: str = Field(..., min_length=5, max_length=2000)
+    evidence_quote: str = Field(..., min_length=1, max_length=2000)
+    speaker: str = Field(default="unknown", max_length=64)
+    timestamp_seconds: float | None = Field(default=None, ge=0.0)
+    confidence: float = Field(..., ge=0.0, le=1.0)
+    recommended_action: str = Field(..., min_length=3, max_length=1000)
+    related_policy_or_invariant: str = Field(default="INV-005", max_length=64)
+
+
 class GeminiAuditPayload(BaseModel):
     """Validated JSON schema expected from Gemini."""
 
     summary: str = Field(..., min_length=5, max_length=4000)
     requires_human_review: bool = False
     findings: list[AIFinding] = Field(default_factory=list)
+    fraud_findings: list[AIFraudFinding] = Field(default_factory=list)
 
 
 class AIAuditResult(BaseModel):

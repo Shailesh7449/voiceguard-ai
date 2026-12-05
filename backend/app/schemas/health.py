@@ -14,4 +14,6 @@ class HealthResponse(BaseModel):
     database_status: str
     active_policies_count: int
     gemini_configured: bool
+    open_access: bool = False
+    max_audio_file_size_bytes: int = 104_857_600
     timestamp: datetime

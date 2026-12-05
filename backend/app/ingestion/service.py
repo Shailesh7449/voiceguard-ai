@@ -9,24 +9,32 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
-from app.database.models import Call, TranscriptSegment
+from app.database.models import Call, ProcessingJob, TranscriptSegment
 from app.ingestion.storage import AsyncReadableUpload, AudioStorage
 from app.ingestion.validators import (
     parse_plain_transcript,
     validate_audio_header,
     validate_audio_upload,
 )
+from app.jobs.tracker import get_or_create_job_for_call
 from app.schemas.calls import (
     CallCreateRequest,
     CallDetailOut,
     CallListResponse,
     CallSummaryOut,
 )
+from app.speech.transcriber import probe_audio_duration_quick
 
 logger = logging.getLogger(__name__)
 
 
-def _to_summary(call: Call, segment_count: int, duplicate: bool = False) -> CallSummaryOut:
+def _to_summary(
+    call: Call,
+    segment_count: int,
+    duplicate: bool = False,
+    latest_job: ProcessingJob | None = None,
+) -> CallSummaryOut:
+    job = latest_job or (call.processing_jobs[0] if call.processing_jobs else None)
     return CallSummaryOut(
         id=call.id,
         external_call_id=call.external_call_id,
@@ -40,6 +48,7 @@ def _to_summary(call: Call, segment_count: int, duplicate: bool = False) -> Call
         customer_ref=call.customer_ref,
         channel=call.channel,
         language=call.language,
+        language_probability=call.language_probability,
         duration_seconds=call.duration_seconds,
         transcription_status=call.transcription_status,
         transcription_error=call.transcription_error,
@@ -54,10 +63,12 @@ def _to_summary(call: Call, segment_count: int, duplicate: bool = False) -> Call
         updated_at=call.updated_at,
         segment_count=segment_count,
         duplicate=duplicate,
+        processing_job=job,
     )
 
 
 def _to_detail(call: Call, duplicate: bool = False) -> CallDetailOut:
+    latest_job = call.processing_jobs[0] if call.processing_jobs else None
     return CallDetailOut(
         id=call.id,
         external_call_id=call.external_call_id,
@@ -71,6 +82,7 @@ def _to_detail(call: Call, duplicate: bool = False) -> CallDetailOut:
         customer_ref=call.customer_ref,
         channel=call.channel,
         language=call.language,
+        language_probability=call.language_probability,
         duration_seconds=call.duration_seconds,
         transcription_status=call.transcription_status,
         transcription_error=call.transcription_error,
@@ -85,6 +97,7 @@ def _to_detail(call: Call, duplicate: bool = False) -> CallDetailOut:
         updated_at=call.updated_at,
         segment_count=len(call.segments),
         duplicate=duplicate,
+        processing_job=latest_job,
         segments=call.segments,
         audit_runs=call.audit_runs,
     )
@@ -101,7 +114,11 @@ class CallIngestionService:
     def _find_by_idempotency_key(self, key: str) -> Call | None:
         stmt = (
             select(Call)
-            .options(selectinload(Call.segments), selectinload(Call.audit_runs))
+            .options(
+                selectinload(Call.segments),
+                selectinload(Call.audit_runs),
+                selectinload(Call.processing_jobs),
+            )
             .where(Call.idempotency_key == key)
         )
         return self.db.execute(stmt).scalar_one_or_none()
@@ -247,6 +264,11 @@ class CallIngestionService:
             transcription_status = "NOT_REQUIRED"
 
         safe_filename = Path(audio_filename).name if audio_filename else None
+        probed_duration = (
+            payload.duration_seconds
+            if payload.duration_seconds is not None
+            else (probe_audio_duration_quick(Path(audio_path)) if audio_path else None)
+        )
         call = Call(
             id=call_id,
             external_call_id=payload.external_call_id,
@@ -262,7 +284,7 @@ class CallIngestionService:
             customer_ref=payload.customer_ref,
             channel=payload.channel,
             language=payload.language,
-            duration_seconds=payload.duration_seconds,
+            duration_seconds=probed_duration,
             transcription_status=transcription_status,
             metadata_json=payload.metadata,
         )
@@ -271,6 +293,8 @@ class CallIngestionService:
 
         self.db.add(call)
         try:
+            self.db.flush()
+            get_or_create_job_for_call(self.db, call)
             self.db.commit()
         except IntegrityError:
             self.db.rollback()
@@ -291,7 +315,11 @@ class CallIngestionService:
         """Retrieve a call with transcript segments and audit runs."""
         stmt = (
             select(Call)
-            .options(selectinload(Call.segments), selectinload(Call.audit_runs))
+            .options(
+                selectinload(Call.segments),
+                selectinload(Call.audit_runs),
+                selectinload(Call.processing_jobs),
+            )
             .where(Call.id == call_id)
         )
         call = self.db.execute(stmt).scalar_one_or_none()
@@ -339,5 +367,23 @@ class CallIngestionService:
             .offset(offset)
         )
         rows = self.db.execute(rows_stmt).all()
-        items = [_to_summary(call, int(seg_count)) for call, seg_count in rows]
+        call_ids = [call.id for call, _ in rows]
+        latest_jobs: dict[str, ProcessingJob] = {}
+        if call_ids:
+            job_rows = (
+                self.db.execute(
+                    select(ProcessingJob)
+                    .where(ProcessingJob.call_id.in_(call_ids))
+                    .order_by(ProcessingJob.created_at.desc())
+                )
+                .scalars()
+                .all()
+            )
+            for j in job_rows:
+                if j.call_id not in latest_jobs:
+                    latest_jobs[j.call_id] = j
+        items = [
+            _to_summary(call, int(seg_count), latest_job=latest_jobs.get(call.id))
+            for call, seg_count in rows
+        ]
         return CallListResponse(items=items, total=total, limit=limit, offset=offset)

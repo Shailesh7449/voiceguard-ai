@@ -1,27 +1,17 @@
-import {
-  Activity,
-  AlertOctagon,
-  ArrowUpRight,
-  CheckCircle2,
-  Flame,
-  ShieldAlert,
-} from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
 import {
   Area,
   AreaChart,
   Bar,
   BarChart,
   CartesianGrid,
-  Cell,
-  Pie,
-  PieChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
-import { StatusBadge } from "../components/StatusBadge";
 import { EmptyState, ErrorBanner, LoadingState } from "../components/StateViews";
+import { StatusBadge } from "../components/StatusBadge";
 import type { AuditRunDetail, EscalationRecord, OverviewMetrics } from "../types/api";
 
 interface OverviewPageProps {
@@ -30,17 +20,20 @@ interface OverviewPageProps {
   escalations: EscalationRecord[];
   loading: boolean;
   error: string | null;
+  demoMode: boolean;
   onRetry: () => void;
   onInspectCall: (callId: string) => void;
   onOpenIngest: () => void;
   onNavigateViolations: () => void;
 }
 
-const RISK_COLORS: Record<string, string> = {
-  Critical: "#f43f5e",
-  High: "#f59e0b",
-  Medium: "#38bdf8",
-  Low: "#10b981",
+const TOOLTIP_STYLE = {
+  backgroundColor: "#FFFFFF",
+  borderColor: "#E4E7EC",
+  borderRadius: "6px",
+  fontSize: "12px",
+  color: "#0F172A",
+  boxShadow: "0 4px 12px rgba(15, 23, 42, 0.08)",
 };
 
 export function OverviewPage({
@@ -49,13 +42,14 @@ export function OverviewPage({
   escalations,
   loading,
   error,
+  demoMode,
   onRetry,
   onInspectCall,
   onOpenIngest,
   onNavigateViolations,
 }: OverviewPageProps) {
   if (loading && !metrics) {
-    return <LoadingState label="Loading compliance overview..." />;
+    return <LoadingState label="Loading compliance summary..." />;
   }
   if (error && !metrics) {
     return <ErrorBanner message={error} onRetry={onRetry} />;
@@ -64,319 +58,425 @@ export function OverviewPage({
     return null;
   }
 
-  const riskPieData = Object.entries(metrics.risk_distribution).map(([name, value]) => ({
-    name,
-    value,
-    color: RISK_COLORS[name] ?? "#64748b",
-  }));
-  const hasRiskData = riskPieData.some((d) => d.value > 0);
-
-  const kpis = [
-    {
-      label: "Total Calls",
-      value: metrics.total_calls.toLocaleString(),
-      sub: `${metrics.audited_calls} audited · ${metrics.requires_review_calls} review`,
-      icon: Activity,
-      accent: "text-sky-400",
-    },
-    {
-      label: "Compliance Rate",
-      value: `${metrics.compliance_rate.toFixed(1)}%`,
-      sub: `${metrics.completed_audits} completed audits`,
-      icon: CheckCircle2,
-      accent: "text-emerald-400",
-    },
-    {
-      label: "Critical Violations",
-      value: metrics.critical_violations.toLocaleString(),
-      sub: `${metrics.total_violations} total violations`,
-      icon: AlertOctagon,
-      accent: "text-rose-400",
-    },
-    {
-      label: "Open Escalations",
-      value: metrics.open_escalations.toLocaleString(),
-      sub: `Avg risk ${metrics.avg_risk_score.toFixed(1)}/100`,
-      icon: Flame,
-      accent: "text-amber-400",
-    },
+  const riskTiers = [
+    { name: "Critical", value: metrics.risk_distribution["Critical"] ?? 0, bar: "bg-[#DC2626]" },
+    { name: "High", value: metrics.risk_distribution["High"] ?? 0, bar: "bg-[#D97706]" },
+    { name: "Medium", value: metrics.risk_distribution["Medium"] ?? 0, bar: "bg-[#2563EB]" },
+    { name: "Low", value: metrics.risk_distribution["Low"] ?? 0, bar: "bg-[#059669]" },
   ];
+  const totalRisk = riskTiers.reduce((acc, item) => acc + item.value, 0);
+  const openEscalations = escalations.filter((esc) => esc.status !== "RESOLVED");
 
   return (
-    <div className="space-y-6">
-      {error && <ErrorBanner message={error} onRetry={onRetry} />}
+    <div className="space-y-5">
+      {/* Executive Page Header */}
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#E4E7EC] pb-4">
+        <div>
+          <div className="font-mono text-[10px] font-medium uppercase tracking-[0.08em] text-[#667085]">
+            {demoMode ? "Sandbox Summary Ledger" : "Production Compliance Ledger"}
+          </div>
+          <h1 className="mt-1 text-[20px] font-semibold tracking-tight text-[#0F172A]">
+            Executive Compliance Overview
+          </h1>
+        </div>
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {kpis.map((kpi) => {
-          const Icon = kpi.icon;
-          return (
-            <div
-              key={kpi.label}
-              className="rounded-xl border border-slate-800/80 bg-[#0D1322] p-4 transition hover:border-slate-700"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-slate-400">{kpi.label}</span>
-                <Icon className={`h-4 w-4 ${kpi.accent}`} />
-              </div>
-              <div className="mt-2 text-2xl font-semibold tracking-tight text-slate-100 tabular-nums">
-                {kpi.value}
-              </div>
-              <p className="mt-1 text-xs text-slate-400">{kpi.sub}</p>
-            </div>
-          );
-        })}
+        <div className="flex items-center gap-3 text-[12px]">
+          <span className="font-mono text-[11px] text-[#475467] tabular-nums">
+            Audit p50 {metrics.p50_audit_latency_ms.toFixed(0)}ms · p95{" "}
+            {metrics.p95_audit_latency_ms.toFixed(0)}ms
+          </span>
+          <button
+            type="button"
+            onClick={onNavigateViolations}
+            className="shrink-0 whitespace-nowrap rounded-md border border-[#D0D5DD] bg-white px-3 py-1.5 text-[12px] font-medium text-[#0F172A] transition hover:bg-[#F9FAFB]"
+          >
+            Open Triage Queue →
+          </button>
+        </div>
       </div>
 
-      {metrics.total_calls === 0 ? (
-        <EmptyState
-          title="No calls ingested yet"
-          description="Ingest a WAV/MP3 call recording or conversation transcript to run real Faster-Whisper transcription, deterministic safety invariants, and risk scoring."
-          actionLabel="Ingest First Call"
-          onAction={onOpenIngest}
-        />
-      ) : (
-        <>
-          {/* Charts Row */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-            {/* Call Volume */}
-            <div className="rounded-xl border border-slate-800/80 bg-[#0D1322] p-4 lg:col-span-2">
-              <div className="mb-3 flex items-center justify-between">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-100">Call Volume &amp; Audit Throughput</h3>
-                  <p className="text-xs text-slate-400">Ingested vs. audited calls grouped by UTC hour</p>
-                </div>
-              </div>
-              {metrics.call_volume_series.length === 0 ? (
-                <div className="flex h-56 items-center justify-center text-xs text-slate-500">
-                  No call volume buckets recorded.
-                </div>
-              ) : (
-                <div className="h-56 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart data={metrics.call_volume_series}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                      <XAxis dataKey="bucket" tick={{ fill: "#94a3b8", fontSize: 11 }} />
-                      <YAxis allowDecimals={false} tick={{ fill: "#94a3b8", fontSize: 11 }} />
-                      <Tooltip
-                        contentStyle={{
-                          backgroundColor: "#0b1120",
-                          borderColor: "#334155",
-                          borderRadius: "8px",
-                          fontSize: "12px",
-                        }}
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="calls"
-                        name="Ingested"
-                        stroke="#38bdf8"
-                        fill="#38bdf8"
-                        fillOpacity={0.2}
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="audited"
-                        name="Audited"
-                        stroke="#10b981"
-                        fill="#10b981"
-                        fillOpacity={0.18}
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                </div>
-              )}
-            </div>
-
-            {/* Risk Distribution */}
-            <div className="rounded-xl border border-slate-800/80 bg-[#0D1322] p-4">
-              <h3 className="text-sm font-semibold text-slate-100">Risk Distribution</h3>
-              <p className="text-xs text-slate-400">Completed audits by risk tier</p>
-              {!hasRiskData ? (
-                <div className="flex h-56 items-center justify-center text-xs text-slate-500">
-                  No completed audits yet.
-                </div>
-              ) : (
-                <div className="mt-2 flex h-56 flex-col items-center justify-center">
-                  <ResponsiveContainer width="100%" height={175}>
-                    <PieChart>
-                      <Pie
-                        data={riskPieData.filter((d) => d.value > 0)}
-                        dataKey="value"
-                        nameKey="name"
-                        innerRadius={45}
-                        outerRadius={70}
-                        paddingAngle={3}
-                      >
-                        {riskPieData
-                          .filter((d) => d.value > 0)
-                          .map((entry) => (
-                            <Cell key={entry.name} fill={entry.color} />
-                          ))}
-                      </Pie>
-                      <Tooltip
-                        contentStyle={{
-                          backgroundColor: "#0b1120",
-                          borderColor: "#334155",
-                          borderRadius: "8px",
-                          fontSize: "12px",
-                        }}
-                      />
-                    </PieChart>
-                  </ResponsiveContainer>
-                  <div className="flex flex-wrap justify-center gap-3 text-[11px] text-slate-300">
-                    {riskPieData.map((d) => (
-                      <span key={d.name} className="inline-flex items-center gap-1.5">
-                        <span
-                          className="h-2 w-2 rounded-full"
-                          style={{ backgroundColor: d.color }}
-                        />
-                        {d.name}: {d.value}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
+      {/* Unified Horizontal Ledger KPI Strip (Monochrome ink figures, micro-delta subtext) */}
+      <section className="grid grid-cols-1 divide-y divide-[#EAECF0] overflow-hidden rounded-md border border-[#E4E7EC] bg-white sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4">
+        <div className="p-4">
+          <div className="flex items-center justify-between text-[11px] font-medium text-[#475467]">
+            <span>Compliance Rate</span>
+            <span className="font-mono text-[10px] text-[#059669]">PASS RATIO</span>
           </div>
-
-          {/* Violation Trends & Escalation Summary */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <div className="rounded-xl border border-slate-800/80 bg-[#0D1322] p-4">
-              <div className="mb-3 flex items-center justify-between">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-100">Violation Trends by Category</h3>
-                  <p className="text-xs text-slate-400">Severity breakdown across detected findings</p>
-                </div>
-                <button
-                  onClick={onNavigateViolations}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-sky-400 hover:text-sky-300"
-                >
-                  Violation Center
-                  <ArrowUpRight className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              {metrics.violation_trends.length === 0 ? (
-                <div className="flex h-52 items-center justify-center text-xs text-slate-500">
-                  Zero violations recorded across audited calls.
-                </div>
-              ) : (
-                <div className="h-52 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={metrics.violation_trends}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                      <XAxis dataKey="category" tick={{ fill: "#94a3b8", fontSize: 10 }} />
-                      <YAxis allowDecimals={false} tick={{ fill: "#94a3b8", fontSize: 11 }} />
-                      <Tooltip
-                        contentStyle={{
-                          backgroundColor: "#0b1120",
-                          borderColor: "#334155",
-                          borderRadius: "8px",
-                          fontSize: "12px",
-                        }}
-                      />
-                      <Bar dataKey="critical" stackId="a" fill="#f43f5e" name="Critical" />
-                      <Bar dataKey="high" stackId="a" fill="#f59e0b" name="High" />
-                      <Bar dataKey="medium" stackId="a" fill="#38bdf8" name="Medium" />
-                      <Bar dataKey="low" stackId="a" fill="#64748b" name="Low" />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              )}
-            </div>
-
-            <div className="rounded-xl border border-slate-800/80 bg-[#0D1322] p-4">
-              <div className="mb-3 flex items-center justify-between">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-100">Escalation Summary</h3>
-                  <p className="text-xs text-slate-400">Mandatory escalations triggered by critical invariants</p>
-                </div>
-                <ShieldAlert className="h-4 w-4 text-rose-400" />
-              </div>
-              {escalations.length === 0 ? (
-                <div className="flex h-52 items-center justify-center text-xs text-slate-500">
-                  No escalations recorded.
-                </div>
-              ) : (
-                <div className="max-h-52 space-y-2.5 overflow-y-auto pr-1">
-                  {escalations.slice(0, 6).map((esc) => (
-                    <div
-                      key={esc.id}
-                      className="flex items-start justify-between gap-3 rounded-lg border border-slate-800 bg-[#070B14] p-3"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <StatusBadge value={esc.status} />
-                          <span className="font-mono text-[11px] text-slate-400">{esc.call_id}</span>
-                        </div>
-                        <p className="mt-1.5 line-clamp-2 text-xs text-slate-200">{esc.reason}</p>
-                      </div>
-                      <button
-                        onClick={() => onInspectCall(esc.call_id)}
-                        className="shrink-0 rounded-md border border-slate-700 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800"
-                      >
-                        Inspect
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+          <div className="mt-2 font-mono text-[26px] font-semibold leading-none tracking-tight text-[#0F172A] tabular-nums">
+            {metrics.compliance_rate.toFixed(1)}%
           </div>
+          <div className="mt-2 text-[11px] text-[#667085] tabular-nums">
+            {metrics.completed_audits} completed · {metrics.failed_audits} failed runs
+          </div>
+        </div>
 
-          {/* Recent Audit Activity */}
-          <div className="rounded-xl border border-slate-800/80 bg-[#0D1322] p-4">
-            <h3 className="mb-3 text-sm font-semibold text-slate-100">Recent Audit Activity</h3>
-            {recentAudits.length === 0 ? (
-              <p className="py-6 text-center text-xs text-slate-500">
-                No audit runs executed yet.
+        <div className="p-4">
+          <div className="flex items-center justify-between text-[11px] font-medium text-[#475467]">
+            <span>Audited Calls</span>
+            <span className="font-mono text-[10px] text-[#667085]">TOTAL VOLUME</span>
+          </div>
+          <div className="mt-2 font-mono text-[26px] font-semibold leading-none tracking-tight text-[#0F172A] tabular-nums">
+            {metrics.total_calls.toLocaleString()}
+          </div>
+          <div className="mt-2 text-[11px] text-[#667085] tabular-nums">
+            {metrics.audited_calls} audited · {metrics.requires_review_calls} awaiting review
+          </div>
+        </div>
+
+        <div className="p-4">
+          <div className="flex items-center justify-between text-[11px] font-medium text-[#475467]">
+            <span>Critical Findings</span>
+            <span className="font-mono text-[10px] text-[#DC2626]">BREACHES</span>
+          </div>
+          <div className="mt-2 font-mono text-[26px] font-semibold leading-none tracking-tight text-[#0F172A] tabular-nums">
+            {metrics.critical_violations.toLocaleString()}
+          </div>
+          <div className="mt-2 text-[11px] text-[#667085] tabular-nums">
+            {metrics.total_violations} verified findings across all tiers
+          </div>
+        </div>
+
+        <div className="p-4">
+          <div className="flex items-center justify-between text-[11px] font-medium text-[#475467]">
+            <span>Fraud-Risk / Escalations</span>
+            <span className="font-mono text-[10px] text-[#D97706]">FRAUD &amp; QUEUE</span>
+          </div>
+          <div className="mt-2 font-mono text-[26px] font-semibold leading-none tracking-tight text-[#0F172A] tabular-nums">
+            {(metrics.fraud_risk_calls ?? 0).toLocaleString()} /{" "}
+            {metrics.open_escalations.toLocaleString()}
+          </div>
+          <div className="mt-2 text-[11px] text-[#667085] tabular-nums">
+            Mean risk {metrics.avg_risk_score.toFixed(1)}/100 ·{" "}
+            {metrics.transcription_summary?.completed ?? 0} STT ok
+          </div>
+        </div>
+      </section>
+
+      {/* Asymmetric Analytics Sheet */}
+      <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        {/* Call & Audit Volume */}
+        <div className="rounded-md border border-[#E4E7EC] bg-white p-4 lg:col-span-5">
+          <div className="mb-3 flex items-center justify-between">
+            <div>
+              <h2 className="text-[13px] font-semibold text-[#0F172A]">
+                Ingestion & Audit Throughput
+              </h2>
+              <p className="text-[11px] text-[#667085]">
+                Time-bucketed call arrivals vs completed audits
               </p>
+            </div>
+            <div className="flex items-center gap-3 font-mono text-[10px] text-[#475467]">
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2 w-2 rounded-xs bg-[#0F172A]" />
+                Calls
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2 w-2 rounded-xs bg-[#2563EB]" />
+                Audited
+              </span>
+            </div>
+          </div>
+          <div className="h-52">
+            {metrics.call_volume_series.length === 0 ? (
+              <EmptyState
+                title="No throughput telemetry"
+                description="Ingest WAV/MP3 audio or transcripts to chart pipeline volume."
+              />
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-800 text-slate-400">
-                      <th className="pb-2.5 font-medium">Audit ID</th>
-                      <th className="pb-2.5 font-medium">Call ID</th>
-                      <th className="pb-2.5 font-medium">Outcome</th>
-                      <th className="pb-2.5 font-medium">Risk Score</th>
-                      <th className="pb-2.5 font-medium">Violations</th>
-                      <th className="pb-2.5 font-medium">Policy / Model</th>
-                      <th className="pb-2.5 text-right font-medium">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/70">
-                    {recentAudits.map((run) => (
-                      <tr key={run.id} className="hover:bg-slate-800/30">
-                        <td className="py-2.5 font-mono text-slate-300">{run.id}</td>
-                        <td className="py-2.5 font-mono text-sky-300">{run.call_id}</td>
-                        <td className="py-2.5">
-                          <StatusBadge value={run.compliance_outcome ?? run.status} />
-                        </td>
-                        <td className="py-2.5 tabular-nums text-slate-200">
-                          {run.risk_score !== null ? `${run.risk_score.toFixed(1)} (${run.risk_level})` : "—"}
-                        </td>
-                        <td className="py-2.5 tabular-nums text-slate-300">{run.violations.length}</td>
-                        <td className="py-2.5 text-slate-400">
-                          v{run.policy_version} · {run.model_version}
-                        </td>
-                        <td className="py-2.5 text-right">
-                          <button
-                            onClick={() => onInspectCall(run.call_id)}
-                            className="rounded-md border border-slate-700 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800"
-                          >
-                            Inspect
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart
+                  data={metrics.call_volume_series}
+                  margin={{ top: 8, right: 8, left: -24, bottom: 0 }}
+                >
+                  <CartesianGrid stroke="#EAECF0" vertical={false} />
+                  <XAxis
+                    dataKey="bucket"
+                    tick={{ fill: "#667085", fontSize: 10 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    allowDecimals={false}
+                    tick={{ fill: "#667085", fontSize: 10 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <Tooltip contentStyle={TOOLTIP_STYLE} />
+                  <Area
+                    type="monotone"
+                    dataKey="calls"
+                    name="Calls"
+                    stroke="#0F172A"
+                    strokeWidth={1.75}
+                    fill="#0F172A"
+                    fillOpacity={0.06}
+                    isAnimationActive={false}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="audited"
+                    name="Audited"
+                    stroke="#2563EB"
+                    strokeWidth={1.75}
+                    fill="#2563EB"
+                    fillOpacity={0.08}
+                    isAnimationActive={false}
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
             )}
           </div>
-        </>
-      )}
+        </div>
+
+        {/* Category Severity Breakdown */}
+        <div className="rounded-md border border-[#E4E7EC] bg-white p-4 lg:col-span-4">
+          <div className="mb-3 flex items-center justify-between">
+            <div>
+              <h2 className="text-[13px] font-semibold text-[#0F172A]">
+                Findings by Policy Category
+              </h2>
+              <p className="text-[11px] text-[#667085]">
+                Verified policy incidents grouped by type
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onNavigateViolations}
+              className="text-[11px] font-medium text-[#2563EB] hover:underline"
+            >
+              Inspect →
+            </button>
+          </div>
+          <div className="h-52">
+            {metrics.violation_trends.length === 0 ? (
+              <EmptyState
+                title="Zero category findings"
+                description="All audited calls satisfy active compliance policies."
+              />
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={metrics.violation_trends}
+                  margin={{ top: 8, right: 6, left: -24, bottom: 0 }}
+                >
+                  <CartesianGrid stroke="#EAECF0" vertical={false} />
+                  <XAxis
+                    dataKey="category"
+                    tick={{ fill: "#667085", fontSize: 10 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    allowDecimals={false}
+                    tick={{ fill: "#667085", fontSize: 10 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <Tooltip contentStyle={TOOLTIP_STYLE} />
+                  <Bar dataKey="critical" stackId="a" fill="#DC2626" name="Critical" isAnimationActive={false} />
+                  <Bar dataKey="high" stackId="a" fill="#D97706" name="High" isAnimationActive={false} />
+                  <Bar dataKey="medium" stackId="a" fill="#2563EB" name="Medium" isAnimationActive={false} />
+                  <Bar
+                    dataKey="low"
+                    stackId="a"
+                    fill="#94A3B8"
+                    name="Low"
+                    radius={[2, 2, 0, 0]}
+                    isAnimationActive={false}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
+            )}
+          </div>
+        </div>
+
+        {/* Horizontal Segmented Risk Allocation Ledger */}
+        <div className="flex flex-col justify-between rounded-md border border-[#E4E7EC] bg-white p-4 lg:col-span-3">
+          <div>
+            <h2 className="text-[13px] font-semibold text-[#0F172A]">
+              Portfolio Risk Tiers
+            </h2>
+            <p className="text-[11px] text-[#667085]">
+              Distribution across completed audits
+            </p>
+          </div>
+
+          {totalRisk === 0 ? (
+            <div className="my-auto py-8 text-center text-xs text-[#667085]">
+              No completed audits yet
+            </div>
+          ) : (
+            <>
+              <div className="my-4 flex h-3 w-full overflow-hidden rounded-sm bg-[#F1F3F6]">
+                {riskTiers.map((tier) => {
+                  const pct = (tier.value / totalRisk) * 100;
+                  if (pct <= 0) return null;
+                  return (
+                    <div
+                      key={tier.name}
+                      style={{ width: `${pct}%` }}
+                      className={`${tier.bar} border-r border-white last:border-r-0`}
+                      title={`${tier.name}: ${tier.value}`}
+                    />
+                  );
+                })}
+              </div>
+
+              <div className="divide-y divide-[#EAECF0] border-t border-[#EAECF0]">
+                {riskTiers.map((tier) => {
+                  const pct = totalRisk > 0 ? ((tier.value / totalRisk) * 100).toFixed(0) : "0";
+                  return (
+                    <div
+                      key={tier.name}
+                      className="flex items-center justify-between py-2 text-[12px]"
+                    >
+                      <span className="inline-flex items-center gap-2 text-[#344054]">
+                        <span className={`h-2 w-2 rounded-xs ${tier.bar}`} />
+                        {tier.name}
+                      </span>
+                      <span className="font-mono text-[#0F172A] tabular-nums">
+                        {tier.value}{" "}
+                        <span className="text-[#98A2B3]">({pct}%)</span>
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </div>
+      </section>
+
+      {/* Decision Ledger & Escalations */}
+      <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div className="overflow-hidden rounded-md border border-[#E4E7EC] bg-white lg:col-span-7">
+          <div className="flex items-center justify-between border-b border-[#EAECF0] bg-[#FBFBFC] px-4 py-2.5">
+            <h2 className="text-[13px] font-semibold text-[#0F172A]">
+              Recent Audit Decisions
+            </h2>
+            <span className="font-mono text-[11px] text-[#667085] tabular-nums">
+              {recentAudits.length} records
+            </span>
+          </div>
+
+          {recentAudits.length === 0 ? (
+            <div className="p-5">
+              <EmptyState
+                title="No audits recorded"
+                description="Ingest an audio recording or transcript to begin compliance auditing."
+                actionLabel={!demoMode ? "Ingest Call" : undefined}
+                onAction={!demoMode ? onOpenIngest : undefined}
+              />
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-[12px]">
+                <thead>
+                  <tr className="border-b border-[#EAECF0] text-[11px] font-medium text-[#667085]">
+                    <th className="px-4 py-2 font-medium">Call Reference</th>
+                    <th className="px-3 py-2 font-medium">Auditor Model</th>
+                    <th className="px-3 py-2 font-medium">Risk</th>
+                    <th className="px-3 py-2 font-medium">Outcome</th>
+                    <th className="px-4 py-2 text-right font-medium">Dossier</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EAECF0]">
+                  {recentAudits.slice(0, 7).map((audit) => (
+                    <tr
+                      key={audit.id}
+                      onClick={() => onInspectCall(audit.call_id)}
+                      className="cursor-pointer transition hover:bg-[#F9FAFB]"
+                    >
+                      <td className="px-4 py-2 font-mono text-[11px] font-medium text-[#0F172A]">
+                        {audit.call_id}
+                      </td>
+                      <td className="px-3 py-2 font-mono text-[11px] text-[#475467]">
+                        {audit.model_version}
+                      </td>
+                      <td className="px-3 py-2">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-medium text-[#0F172A] tabular-nums">
+                            {audit.risk_score !== null ? audit.risk_score.toFixed(0) : "--"}
+                          </span>
+                          <StatusBadge value={audit.risk_level ?? audit.status} />
+                        </div>
+                      </td>
+                      <td className="px-3 py-2">
+                        <StatusBadge value={audit.compliance_outcome ?? audit.status} />
+                      </td>
+                      <td className="px-4 py-2 text-right">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onInspectCall(audit.call_id);
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-[#E4E7EC] bg-white px-2 py-0.5 text-[11px] font-medium text-[#344054] transition hover:border-[#D0D5DD] hover:text-[#0F172A]"
+                        >
+                          Inspect
+                          <ArrowUpRight className="h-3 w-3" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        <div className="overflow-hidden rounded-md border border-[#E4E7EC] bg-white lg:col-span-5">
+          <div className="flex items-center justify-between border-b border-[#EAECF0] bg-[#FBFBFC] px-4 py-2.5">
+            <h2 className="text-[13px] font-semibold text-[#0F172A]">
+              Open Escalation Queue
+            </h2>
+            <button
+              type="button"
+              onClick={onNavigateViolations}
+              className="text-[11px] font-medium text-[#2563EB] hover:underline"
+            >
+              Manage all →
+            </button>
+          </div>
+          {openEscalations.length === 0 ? (
+            <div className="p-5">
+              <EmptyState
+                title="Escalation queue clear"
+                description="All critical incidents have been acknowledged or resolved."
+              />
+            </div>
+          ) : (
+            <div className="divide-y divide-[#EAECF0]">
+              {openEscalations.slice(0, 5).map((esc) => (
+                <div
+                  key={esc.id}
+                  className="flex items-start justify-between gap-3 px-4 py-2.5 transition hover:bg-[#F9FAFB]"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono text-[11px] font-medium text-[#0F172A]">
+                        {esc.call_id}
+                      </span>
+                      <StatusBadge value={esc.severity} />
+                      <StatusBadge value={esc.status} />
+                    </div>
+                    <p className="line-clamp-2 text-[12px] text-[#475467]">
+                      {esc.reason}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onInspectCall(esc.call_id)}
+                    className="shrink-0 rounded border border-[#E4E7EC] bg-white px-2 py-0.5 text-[11px] font-medium text-[#344054] transition hover:border-[#D0D5DD] hover:text-[#0F172A]"
+                  >
+                    Open
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
     </div>
   );
 }

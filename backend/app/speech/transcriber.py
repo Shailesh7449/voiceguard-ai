@@ -8,6 +8,7 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Protocol
@@ -54,6 +55,8 @@ class TranscriptionReport:
 
     status: Literal["COMPLETED", "EMPTY_AUDIO", "FAILED"]
     segments: list[SpeechSegment] = field(default_factory=list)
+    detected_language: str | None = None
+    language_probability: float | None = None
     audio_duration_seconds: float | None = None
     transcription_latency_ms: float = 0.0
     real_time_factor: float | None = None
@@ -66,6 +69,9 @@ class TranscriptionReport:
     attempts: int = 1
 
 
+ProgressCallback = Callable[[float, float, int], None]
+
+
 class SpeechTranscriber(Protocol):
     """Replaceable speech-to-text transcription interface."""
 
@@ -73,9 +79,28 @@ class SpeechTranscriber(Protocol):
         self,
         audio_path: Path,
         language: str | None = None,
+        progress_callback: ProgressCallback | None = None,
     ) -> TranscriptionReport:
         """Transcribe an audio file from disk."""
         ...
+
+
+def probe_audio_duration_quick(audio_path: Path) -> float | None:
+    """Fast header-only duration inspection for WAV/MP3 uploads (<5ms when headers specify duration)."""
+    try:
+        if not audio_path.exists() or audio_path.stat().st_size == 0:
+            return None
+        with av.open(str(audio_path)) as container:
+            if not container.streams.audio:
+                return None
+            stream = container.streams.audio[0]
+            if container.duration is not None and container.duration > 0:
+                return round(float(container.duration) / float(av.time_base), 3)
+            if stream.duration is not None and stream.time_base is not None and stream.duration > 0:
+                return round(float(stream.duration * stream.time_base), 3)
+    except Exception:
+        return None
+    return None
 
 
 def _probe_audio_stream(audio_path: Path) -> float:
@@ -226,53 +251,84 @@ class FasterWhisperTranscriber:
                 self._compute_type_used = compute_type
                 return self._model, self._device_used, self._compute_type_used
 
-    def _run_whisper(self, audio_path: Path, language: str | None) -> TranscriptionReport:
+    def _run_whisper(
+        self,
+        audio_path: Path,
+        language: str | None,
+        progress_callback: ProgressCallback | None = None,
+    ) -> TranscriptionReport:
         duration_s = _probe_audio_stream(audio_path)
         started = time.perf_counter()
+        if progress_callback is not None:
+            try:
+                progress_callback(0.0, duration_s, 0)
+            except Exception:
+                logger.debug("Ignoring progress callback init error", exc_info=True)
         model, device_used, compute_used = self._get_model()
 
-        def _decode_segments(use_vad: bool) -> list[SpeechSegment]:
+        def _decode_segments(use_vad: bool) -> tuple[list[SpeechSegment], str | None, float | None]:
             try:
-                raw_segments, _info = model.transcribe(
+                effective_lang = None if language in (None, "", "auto") else language
+                raw_segments, info = model.transcribe(
                     str(audio_path),
-                    language=language,
+                    language=effective_lang,
                     beam_size=2,
                     vad_filter=use_vad,
                     condition_on_previous_text=True,
                 )
+                det_lang = getattr(info, "language", None) or effective_lang
+                raw_prob = getattr(info, "language_probability", None)
+                det_prob = round(float(raw_prob), 4) if raw_prob is not None else None
                 collected: list[SpeechSegment] = []
+                last_report_at = time.monotonic()
                 for idx, seg in enumerate(raw_segments):
+                    raw_end = float(getattr(seg, "end", 0.0) or 0.0)
                     text = (seg.text or "").strip()
                     no_speech_prob = getattr(seg, "no_speech_prob", None)
-                    if not text:
-                        continue
-                    if no_speech_prob is not None and float(no_speech_prob) >= 0.75:
-                        continue
-                    avg_logprob = getattr(seg, "avg_logprob", None)
-                    conf = (
-                        round(max(0.0, min(1.0, math.exp(float(avg_logprob)))), 4)
-                        if avg_logprob is not None
-                        else None
-                    )
-                    collected.append(
-                        SpeechSegment(
-                            segment_index=len(collected),
-                            speaker="unknown",
-                            text=text,
-                            start_time=round(max(0.0, float(seg.start)), 3),
-                            end_time=round(max(float(seg.start), float(seg.end)), 3),
-                            confidence=conf,
-                            no_speech_prob=no_speech_prob,
+                    skip_seg = not text or (no_speech_prob is not None and float(no_speech_prob) >= 0.75)
+                    if not skip_seg:
+                        avg_logprob = getattr(seg, "avg_logprob", None)
+                        conf = (
+                            round(max(0.0, min(1.0, math.exp(float(avg_logprob)))), 4)
+                            if avg_logprob is not None
+                            else None
                         )
-                    )
-                return collected
+                        collected.append(
+                            SpeechSegment(
+                                segment_index=len(collected),
+                                speaker="unknown",
+                                text=text,
+                                start_time=round(max(0.0, float(seg.start)), 3),
+                                end_time=round(max(float(seg.start), raw_end), 3),
+                                confidence=conf,
+                                no_speech_prob=no_speech_prob,
+                            )
+                        )
+                    if progress_callback is not None and duration_s > 0:
+                        now_mono = time.monotonic()
+                        if idx == 0 or (idx + 1) % 4 == 0 or (now_mono - last_report_at) >= 1.0:
+                            last_report_at = now_mono
+                            try:
+                                progress_callback(
+                                    min(duration_s, round(max(0.0, raw_end), 3)),
+                                    duration_s,
+                                    len(collected),
+                                )
+                            except Exception:
+                                logger.debug("Ignoring progress callback update error", exc_info=True)
+                if progress_callback is not None and duration_s > 0:
+                    try:
+                        progress_callback(duration_s, duration_s, len(collected))
+                    except Exception:
+                        logger.debug("Ignoring progress callback final error", exc_info=True)
+                return collected, det_lang, det_prob
             except Exception as exc:
                 if device_used != "cpu" and ("cublas" in str(exc).lower() or "cudnn" in str(exc).lower() or "cuda" in str(exc).lower()):
                     raise RuntimeError(f"CUDA runtime unavailable: {exc}") from exc
                 raise
 
         try:
-            segments = _decode_segments(use_vad=True)
+            segments, det_lang, det_prob = _decode_segments(use_vad=True)
         except RuntimeError as exc:
             if "CUDA runtime unavailable" in str(exc):
                 with self._lock:
@@ -285,7 +341,7 @@ class FasterWhisperTranscriber:
                     self._device_used = "cpu"
                     self._compute_type_used = "int8"
                 model, device_used, compute_used = self._get_model()
-                segments = _decode_segments(use_vad=True)
+                segments, det_lang, det_prob = _decode_segments(use_vad=True)
             else:
                 raise
 
@@ -301,6 +357,8 @@ class FasterWhisperTranscriber:
             return TranscriptionReport(
                 status="EMPTY_AUDIO",
                 segments=[],
+                detected_language=det_lang,
+                language_probability=det_prob,
                 audio_duration_seconds=duration_s,
                 transcription_latency_ms=latency_ms,
                 real_time_factor=rtf,
@@ -316,6 +374,8 @@ class FasterWhisperTranscriber:
         return TranscriptionReport(
             status="COMPLETED",
             segments=segments,
+            detected_language=det_lang,
+            language_probability=det_prob,
             audio_duration_seconds=duration_s,
             transcription_latency_ms=latency_ms,
             real_time_factor=rtf,
@@ -330,15 +390,27 @@ class FasterWhisperTranscriber:
         self,
         audio_path: Path,
         language: str | None = None,
+        progress_callback: ProgressCallback | None = None,
     ) -> TranscriptionReport:
-        """Transcribe audio file with bounded concurrency, timeouts, and transient retries."""
+        """Transcribe audio file with bounded concurrency, duration-scaled timeouts, and transient retries."""
+        duration_hint = probe_audio_duration_quick(audio_path)
+        effective_timeout = self.timeout_seconds
+        if duration_hint is not None and self.timeout_seconds >= 30.0:
+            # Allow long audio (8-15+ min) sufficient time even under CPU contention without infinite hangs.
+            effective_timeout = max(self.timeout_seconds, duration_hint * 1.8 + 120.0)
+
         last_exc: Exception | None = None
         for attempt in range(self.max_retries + 1):
             try:
                 async with self.semaphore:
+                    run_args = (
+                        (audio_path, language, progress_callback)
+                        if progress_callback is not None
+                        else (audio_path, language)
+                    )
                     report = await asyncio.wait_for(
-                        asyncio.to_thread(self._run_whisper, audio_path, language),
-                        timeout=self.timeout_seconds,
+                        asyncio.to_thread(self._run_whisper, *run_args),
+                        timeout=effective_timeout,
                     )
                 report.attempts = attempt + 1
                 return report

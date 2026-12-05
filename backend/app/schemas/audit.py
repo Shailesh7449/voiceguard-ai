@@ -35,6 +35,30 @@ class ViolationOut(BaseModel):
     created_at: datetime
 
 
+class FraudFindingOut(BaseModel):
+    """Serialized evidence-backed fraud or social-engineering indicator."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    audit_run_id: str
+    call_id: str
+    category: str
+    severity: str
+    explanation: str
+    evidence_quote: str
+    speaker: str
+    start_time: float | None
+    end_time: float | None
+    confidence: float
+    confidence_source: str = "heuristic"
+    detection_method: str = "deterministic"
+    recommended_action: str
+    related_policy_or_invariant: str
+    verified_in_transcript: bool = True
+    created_at: datetime
+
+
 class InvariantResultOut(BaseModel):
     """Serialized deterministic invariant verification outcome."""
 
@@ -94,6 +118,9 @@ class AuditRunDetailOut(BaseModel):
     model_version: str
     risk_score: float | None
     risk_level: str | None
+    fraud_risk_score: float | None = None
+    fraud_risk_level: str | None = None
+    policy_violation_score: float | None = None
     compliance_outcome: str | None
     escalation_required: bool
     summary: str | None
@@ -104,6 +131,7 @@ class AuditRunDetailOut(BaseModel):
     created_at: datetime
     duplicate: bool = False
     violations: list[ViolationOut] = Field(default_factory=list)
+    fraud_findings: list[FraudFindingOut] = Field(default_factory=list)
     invariant_results: list[InvariantResultOut] = Field(default_factory=list)
     evidence_records: list[EvidenceRecordOut] = Field(default_factory=list)
     escalations: list[EscalationRecordOut] = Field(default_factory=list)
@@ -232,15 +260,24 @@ class OverviewMetricsOut(BaseModel):
     completed_audits: int
     failed_audits: int
     requires_review_calls: int
+    unknown_outcome_calls: int = 0
     compliance_rate: float
+    compliance_rate_denominator: int = 0
+    compliance_rate_definition: str = (
+        "Percentage of evaluated calls whose latest completed audit outcome is PASS "
+        "over (PASS + FAIL + REQUIRES_REVIEW + UNKNOWN)."
+    )
     critical_violations: int
     total_violations: int
     open_escalations: int
     avg_risk_score: float
     risk_distribution: dict[str, int]
+    fraud_risk_calls: int = 0
+    fraud_risk_distribution: dict[str, int] = Field(default_factory=dict)
     avg_audit_latency_ms: float
     p50_audit_latency_ms: float = 0.0
     p95_audit_latency_ms: float = 0.0
+    p99_audit_latency_ms: float = 0.0
     error_rate: float
     gemini_configured: bool
     gemini_model: str = ""

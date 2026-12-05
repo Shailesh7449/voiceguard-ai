@@ -2,6 +2,9 @@
 
 import hmac
 import re
+import threading
+import time
+from collections import defaultdict, deque
 from enum import Enum
 from typing import Callable
 
@@ -83,10 +86,10 @@ def get_current_principal(
     request: Request,
     api_key: str | None = Depends(_extract_api_key),
 ) -> Principal:
-    """Validate API key and resolve caller role."""
+    """Validate API key when RBAC is enabled; otherwise operate in unified open-access demo mode."""
     settings = _resolve_settings(request)
     if not settings.api_auth_enabled:
-        return Principal(role=Role.ADMIN, key_hint="auth-disabled")
+        return Principal(role=Role.ADMIN, key_hint="open-access")
 
     if not api_key:
         raise HTTPException(
@@ -118,3 +121,28 @@ def require_roles(*allowed_roles: Role) -> Callable[[Principal], Principal]:
         return principal
 
     return _checker
+
+
+class InMemoryRateLimiter:
+    """Thread-safe 60-second sliding-window rate limiter protecting public demo endpoints."""
+
+    def __init__(self, window_seconds: float = 60.0) -> None:
+        self.window_seconds = window_seconds
+        self._lock = threading.Lock()
+        self._hits: dict[tuple[str, str], deque[float]] = defaultdict(deque)
+
+    def check(self, client_key: str, bucket: str, limit: int) -> tuple[bool, int]:
+        """Record request if within limit, returning (allowed, retry_after_seconds)."""
+        now = time.monotonic()
+        cutoff = now - self.window_seconds
+        key = (client_key, bucket)
+        with self._lock:
+            q = self._hits[key]
+            while q and q[0] <= cutoff:
+                q.popleft()
+            if len(q) >= limit:
+                oldest = q[0]
+                retry_after = max(1, int(self.window_seconds - (now - oldest)) + 1)
+                return False, retry_after
+            q.append(now)
+            return True, 0

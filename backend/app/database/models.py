@@ -52,6 +52,7 @@ class Call(Base):
     customer_ref: Mapped[str | None] = mapped_column(String(128), nullable=True)
     channel: Mapped[str] = mapped_column(String(32), nullable=False, default="voice")
     language: Mapped[str] = mapped_column(String(16), nullable=False, default="en")
+    language_probability: Mapped[float | None] = mapped_column(Float, nullable=True)
     duration_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     transcription_status: Mapped[str] = mapped_column(String(32), nullable=False, default="NOT_REQUIRED", index=True)
     transcription_error: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -77,6 +78,11 @@ class Call(Base):
         back_populates="call",
         cascade="all, delete-orphan",
         order_by="AuditRun.created_at.desc()",
+    )
+    processing_jobs: Mapped[list["ProcessingJob"]] = relationship(
+        back_populates="call",
+        cascade="all, delete-orphan",
+        order_by="ProcessingJob.created_at.desc()",
     )
 
 
@@ -145,6 +151,9 @@ class AuditRun(Base):
 
     risk_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     risk_level: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    fraud_risk_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fraud_risk_level: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    policy_violation_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     compliance_outcome: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     escalation_required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -166,6 +175,9 @@ class AuditRun(Base):
         back_populates="audit_run", cascade="all, delete-orphan"
     )
     escalations: Mapped[list["EscalationRecord"]] = relationship(
+        back_populates="audit_run", cascade="all, delete-orphan"
+    )
+    fraud_findings: Mapped[list["FraudFinding"]] = relationship(
         back_populates="audit_run", cascade="all, delete-orphan"
     )
 
@@ -268,3 +280,84 @@ class EscalationRecord(Base):
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     audit_run: Mapped["AuditRun"] = relationship(back_populates="escalations")
+
+
+class FraudFinding(Base):
+    """Evidence-backed fraud/social-engineering signal tied to an audit run and transcript quote."""
+
+    __tablename__ = "fraud_findings"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_uuid)
+    audit_run_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("audit_runs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    call_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("calls.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    category: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    severity: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    explanation: Mapped[str] = mapped_column(Text, nullable=False)
+    evidence_quote: Mapped[str] = mapped_column(Text, nullable=False)
+    speaker: Mapped[str] = mapped_column(String(64), nullable=False, default="unknown")
+    start_time: Mapped[float | None] = mapped_column(Float, nullable=True)
+    end_time: Mapped[float | None] = mapped_column(Float, nullable=True)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False)
+    confidence_source: Mapped[str] = mapped_column(String(32), nullable=False, default="heuristic")
+    detection_method: Mapped[str] = mapped_column(String(32), nullable=False, default="deterministic")
+    recommended_action: Mapped[str] = mapped_column(Text, nullable=False)
+    related_policy_or_invariant: Mapped[str] = mapped_column(String(64), nullable=False, default="INV-005")
+    verified_in_transcript: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+    audit_run: Mapped["AuditRun"] = relationship(back_populates="fraud_findings")
+
+
+class ProcessingJob(Base):
+    """Persistent asynchronous pipeline job tracking real audio transcription and audit progress."""
+
+    __tablename__ = "processing_jobs"
+    __table_args__ = (
+        Index("ix_processing_jobs_call_stage", "call_id", "stage"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_uuid)
+    call_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("calls.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    audit_run_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("audit_runs.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    stage: Mapped[str] = mapped_column(String(32), nullable=False, default="UPLOADED", index=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="PENDING", index=True)
+    worker_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+    progress_pct: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    transcription_progress_pct: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    audit_progress_pct: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+
+    audio_duration_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    processed_audio_seconds: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    segments_transcribed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    estimated_rtf: Mapped[float | None] = mapped_column(Float, nullable=True)
+    estimated_total_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    estimated_remaining_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    estimated_completion_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    error_stage: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    queued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    transcription_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    transcription_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    audit_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, index=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+    call: Mapped["Call"] = relationship(back_populates="processing_jobs")
